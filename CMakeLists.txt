@@ -16,6 +16,7 @@ set(ALGUI_CORE_SOURCES
   src/core/text.cpp
   src/core/handles.cpp
   src/core/image.cpp
+  src/core/style_values.cpp
   src/core/widget.cpp
   src/core/widget_class.cpp
   src/core/window.cpp

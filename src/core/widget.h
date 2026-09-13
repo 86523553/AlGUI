@@ -12,6 +12,7 @@
 
 #include "core/event.h"
 #include "core/handles.h"
+#include "core/style_values.h"
 #include "core/text.h"
 #include "core/types.h"
 
@@ -76,6 +77,14 @@ public:
 
     /// 视觉状态裁决（优先级）：禁用 > 按下 > 选中(未悬停) > 悬停 > 焦点 > 正常
     WidgetState visual_state() const noexcept;
+    /// 当前状态在调色板里的下标（= alg_widget_get_state 的返回值，0..5）
+    int32_t state_slot() const noexcept { return state_index(visual_state()); }
+
+    // ---- 命名样式属性（声明式样式层的落点）----
+    // 内置控件把调色板与几何都读自这里，扩展控件照做就能被样式化；
+    // 内核不认识任何具体属性名，只提供"名字 → 纯值"的存储与状态回退。
+    StyleValues&       style_values() noexcept { return style_values_; }
+    const StyleValues& style_values() const noexcept { return style_values_; }
 
     // ---- 控件树 ----
     Widget* add_child(std::unique_ptr<Widget> child);
@@ -149,6 +158,7 @@ protected:
     bool   focused_ = false;
     bool   focus_visible_ = false;
     Cursor cursor_ = Cursor::Arrow;
+    StyleValues style_values_{};
 
     ClickHandler on_click_{};
     const uint64_t id_ = 0;

@@ -423,9 +423,9 @@ int main(int argc, char** argv) {
 
     alg_window_desc window_desc{};
     window_desc.struct_size = sizeof(window_desc);
-    window_desc.title_utf8 = "AlGUI v0.4 — 内置按钮 + 扩展控件（图片/九宫格/五态图）";
+    window_desc.title_utf8 = "AlGUI v0.5 — 命名样式属性（CSS 式样式的落点）";
     window_desc.width = 900;
-    window_desc.height = 540;
+    window_desc.height = 610;
 
     alg_window* window = alg_window_create(engine, &window_desc);
     if (window == nullptr) {
@@ -573,7 +573,37 @@ int main(int argc, char** argv) {
     algui_image_button_set_states_in_row(ex_states_hover, 5);
     alg_widget_set_text(ex_states_hover, "悬停看这格");
 
-    const alg_rect status_rect{28.0f, 266.0f, 844.0f, 26.0f};
+    // ---- D) 命名样式属性：这一排按钮**完全**由样式属性描述，没调用过 alg_button_set_theme ----
+    //  这就是声明式样式层将来要写的那一层：写名字和值，不需要给控件加 setter。
+    const float st_y = 260.0f;
+    alg_widget* b_styled = add_button(root, 28.0f, st_y, bw, bh, "样式驱动");
+    alg_widget* b_styled_checked = add_button(root, 224.0f, st_y, bw, bh, "样式·选中");
+
+    const alg_color styled_bg{75, 58, 110, 255};          // #4B3A6E
+    const alg_color styled_checked{192, 138, 46, 255};    // #C08A2E
+    const alg_color styled_border{230, 200, 122, 255};    // #E6C87A
+
+    for (alg_widget* b : {b_styled, b_styled_checked}) {
+        // set_style_color_all = "这个属性所有状态同色"（会清掉默认主题预填的 6 个状态项）。
+        // 内核不做层叠，所以"所有状态"这件事必须显式说出来。
+        alg_widget_set_style_color_all(b, ALG_STYLE_BACKGROUND, styled_bg);
+        alg_widget_set_style_color_all(b, ALG_STYLE_BORDER_COLOR, styled_border);
+        alg_widget_set_style_color_all(b, ALG_STYLE_TEXT_COLOR, alg_color{244, 236, 220, 255});
+        alg_widget_set_style_number(b, ALG_STYLE_BORDER_RADIUS, 16.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(b, ALG_STYLE_BORDER_WIDTH, 2.0f, ALG_STYLE_ANY_STATE);
+    }
+    // 仅覆盖"选中态"：这就是 CSS 里 :checked 伪类将来要写的那一格
+    alg_widget_set_style_color(b_styled_checked, ALG_STYLE_BACKGROUND, styled_checked,
+                               ALG_STATE_CHECKED);
+    alg_button_set_checkable(b_styled_checked, 1);
+    alg_button_set_checked(b_styled_checked, 1);
+
+    // 自定义属性：内核不认识它，只是"名字 → 值"，扩展控件（比如涟漪）可以自己认领
+    alg_widget_set_style_number(b_styled, "ripple-duration", 380.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_color(b_styled, "ripple-color", alg_color{255, 255, 255, 150},
+                               ALG_STYLE_ANY_STATE);
+
+    const alg_rect status_rect{28.0f, 320.0f, 844.0f, 26.0f};
     g_status = alg_label_create(root, &status_rect, "尚未交互");
     alg_widget_set_text_color(g_status, alg_color{150, 214, 170, 255});
 
@@ -584,20 +614,20 @@ int main(int argc, char** argv) {
                   (info.flags & ALG_CAP_COLOR_EMOJI) ? "彩色emoji " : "",
                   (info.flags & ALG_CAP_TIMERS) ? "帧调度 " : "",
                   (info.flags & ALG_CAP_DPI_AWARE) ? "DPI感知" : "");
-    const alg_rect backend_rect{28.0f, 294.0f, 844.0f, 24.0f};
+    const alg_rect backend_rect{28.0f, 348.0f, 844.0f, 24.0f};
     g_backend_label = alg_label_create(root, &backend_rect, g_backend_buffer);
     alg_widget_set_font_size(g_backend_label, 13.0f);
     alg_widget_set_text_color(g_backend_label, alg_color{140, 190, 230, 255});
 
-    const alg_rect hint_rect{28.0f, 328.0f, 844.0f, 200.0f};
+    const alg_rect hint_rect{28.0f, 382.0f, 844.0f, 200.0f};
     alg_widget* hint = alg_label_create(root, &hint_rect,
-        "第三行全是扩展控件：图标按钮、九宫格皮肤按钮、五态图按钮 —— 全部只用公共 C ABI 实现，内核一行未改。\n"
-        "图像层（alg_image_load / draw_image_rect / draw_image_nine）建在 ABI 层：后端只负责解码与贴图，\n"
-        "九宫格由内核外拼 9 次 draw_image_rect，所以换后端不必各写一遍。\n"
-        "九宫格皮肤素材四角红/橙/紫/青、上下边绿、左右边黄、中心蓝，就是给像素断言用的：\n"
-        "角必须 1:1 不被拉扁，边只单向拉伸，中心双向拉伸。五态图素材是 5 格横排，按控件状态取格。\n"
-        "Windows 用 WIC 解码（PNG/JPEG/BMP/GIF），Linux 用 cairo 自带解码（仅 PNG）——\n"
-        "差异通过 alg_engine_backend_info 的 ALG_CAP_PNG / ALG_CAP_JPEG 在运行期查询，不散 #ifdef。");
+        "第四排按钮没有任何专属 setter：外观全部由命名样式属性描述（background-color / border-radius /\n"
+        "border-width / border-color / color，状态维度 -1 = 所有状态同色，指定状态则优先）。\n"
+        "这条通道是给声明式样式层准备的 —— CSS 里写 button:hover { background-color: … } 时，\n"
+        "内核需要的是一个「名字 → 纯值」的入口，而不是给每种控件再加一套 setter（XCGUI 为此写了 80 个函数）。\n"
+        "写值相同不会动版本号、也不会重绘：差异判断在内核里做，调用方不必记着手动 InvalidateRect。\n"
+        "自定义属性（如 ripple-duration）内核完全不认识，扩展控件自己认领即可 —— 效果因此可以「用样式写」。\n"
+        "第三排的图片按钮同理：九宫格边距、五态图取格都是它自己读的属性，样式层照样能改。");
     alg_widget_set_font_size(hint, 13.0f);
     alg_widget_set_text_wrap(hint, 1);
     alg_widget_set_text_color(hint, alg_color{128, 134, 148, 255});
@@ -639,6 +669,41 @@ int main(int argc, char** argv) {
         // 5) 扩展控件的 setter 也做类型校验：把内置按钮句柄传给它必须被静默拒绝（不崩、不改错内存）
         algui_icon_button_set_icon(b_normal, icon_gear);
         algui_image_button_set_states_in_row(b_normal, 5);
+
+        // 6) 命名样式属性：读回 / 状态回退 / 差异判断 / 自定义属性
+        const float radius_back =
+            alg_widget_style_number(b_styled, ALG_STYLE_BORDER_RADIUS, -1.0f, ALG_STYLE_ANY_STATE);
+        const alg_color any_bg =
+            alg_widget_style_color(b_styled, ALG_STYLE_BACKGROUND,
+                                   alg_color{0, 0, 0, 0}, ALG_STYLE_ANY_STATE);
+        // 只写了"任意状态" + "选中态"：查悬停态应当拿到**任意状态**那个值
+        const alg_color hover_bg =
+            alg_widget_style_color(b_styled, ALG_STYLE_BACKGROUND,
+                                   alg_color{0, 0, 0, 0}, ALG_STATE_HOVER);
+        const alg_color checked_bg =
+            alg_widget_style_color(b_styled_checked, ALG_STYLE_BACKGROUND,
+                                   alg_color{0, 0, 0, 0}, ALG_STATE_CHECKED);
+        // 自定义属性：内核不认识名字，但照样存得住、读得回；而且没写过状态项时会回退到任意态值
+        const float ripple_ms =
+            alg_widget_style_number(b_styled, "ripple-duration", -1.0f, ALG_STYLE_ANY_STATE);
+        const float ripple_ms_hover =
+            alg_widget_style_number(b_styled, "ripple-duration", -1.0f, ALG_STATE_HOVER);
+        const char* ripple_name =
+            alg_widget_style_string(b_styled, "没有的属性", "缺省值", ALG_STYLE_ANY_STATE);
+
+        // 差异判断：写一个**相同**的值，版本号不该动（否则每次套样式都会白重绘一遍）
+        const uint32_t rev_before = alg_widget_style_revision(b_styled);
+        alg_widget_set_style_number(b_styled, ALG_STYLE_BORDER_RADIUS, 16.0f, ALG_STYLE_ANY_STATE);
+        const uint32_t rev_same = alg_widget_style_revision(b_styled);
+        alg_widget_set_style_number(b_styled, ALG_STYLE_BORDER_RADIUS, 17.0f, ALG_STYLE_ANY_STATE);
+        const uint32_t rev_changed = alg_widget_style_revision(b_styled);
+        alg_widget_set_style_number(b_styled, ALG_STYLE_BORDER_RADIUS, 16.0f, ALG_STYLE_ANY_STATE);
+
+        const bool style_ok =
+            radius_back == 16.0f && any_bg.r == styled_bg.r && hover_bg.r == styled_bg.r &&
+            checked_bg.r == styled_checked.r && ripple_ms == 380.0f && ripple_ms_hover == 380.0f &&
+            std::strcmp(ripple_name, "缺省值") == 0 && rev_same == rev_before &&
+            rev_changed == rev_before + 1;
 
         const char* output = "algui_selftest.png";
 
@@ -690,6 +755,9 @@ int main(int argc, char** argv) {
                     // --- 图标按钮 ---
                     {40, 226, alg_color{96, 82, 156, 255},   "图标按钮底色(setter 设的)"},
                     {236, 214, alg_color{70, 74, 86, 255},   "图标按钮(上排,大圆角)"},
+                    // --- 命名样式属性：外观全部来自样式，没调过 alg_button_set_theme ---
+                    {60, 282, alg_color{75, 58, 110, 255},   "样式驱动底色"},
+                    {256, 282, alg_color{192, 138, 46, 255}, "样式·选中态"},
                 };
                 std::printf("[AlGUI] 窗口自检: 客户区 %dx%d\n", cap.width, cap.height);
 
@@ -735,6 +803,14 @@ int main(int argc, char** argv) {
         const bool extras_ok = extras_registered == 2 && ex_icon != nullptr && ex_nine != nullptr &&
                                ex_states != nullptr && icon_gear != nullptr && btn_skin != nullptr &&
                                btn_states != nullptr && hover_state == ALG_STATE_HOVER;
+        std::printf("[AlGUI] 样式属性: 读回 radius=%.1f, 任意态底色=#%02X%02X%02X, 悬停回退=#%02X%02X%02X,\n"
+                    "                     选中态=#%02X%02X%02X, 自定义属性 ripple-duration=%.0f, 缺属性缺省值=%s\n"
+                    "                     重复写同值 revision %s(%u→%u), 改值后 %s(%u→%u) → %s\n",
+                    radius_back, any_bg.r, any_bg.g, any_bg.b, hover_bg.r, hover_bg.g, hover_bg.b,
+                    checked_bg.r, checked_bg.g, checked_bg.b, ripple_ms, ripple_name,
+                    rev_same == rev_before ? "未变 ✔" : "变了 ✘", rev_before, rev_same,
+                    rev_changed == rev_before + 1 ? "已变 ✔" : "未变 ✘", rev_before, rev_changed,
+                    style_ok ? "全部符合 ✔" : "有偏差 ✘");
         std::printf("[AlGUI] 句柄表: 销毁后 kind=%d, 槽位复用后旧句柄 kind=%d, 窗口句柄当控件用 kind=%d → %s\n",
                     kind_after_destroy, kind_of_stale_after_reuse, kind_of_window_handle,
                     (stale_rejected && type_rejected) ? "全部被拒绝 ✔" : "拒绝逻辑异常 ✘");
@@ -742,7 +818,7 @@ int main(int argc, char** argv) {
 
         const bool tab_ok = (before_tab != after_tab) && (after_shift_tab == before_tab);
         if (!ok || g_builtin_clicks < 1 || !tab_ok || !ripple_progress_ok || !extras_ok ||
-            !stale_rejected || !type_rejected || window_failed) {
+            !style_ok || !stale_rejected || !type_rejected || window_failed) {
             exit_code = 2;
         }
         if (window_test) std::printf("[AlGUI] 窗口自检%s\n", window_failed ? "失败 ✘" : "通过 ✔");

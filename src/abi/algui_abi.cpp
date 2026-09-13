@@ -12,6 +12,7 @@
 #include "core/easing.h"
 #include "core/engine.h"
 #include "core/image.h"
+#include "core/style_names.h"
 #include "core/widget.h"
 #include "core/widget_class.h"
 #include "core/window.h"
@@ -22,12 +23,35 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace {
 
 thread_local std::string g_last_error;
 
 void set_global_error(std::string msg) { g_last_error = std::move(msg); }
+
+} // namespace
+
+// ---- 公共宏与内核常量必须逐字一致 ------------------------------------------
+// 公共头不能 include core（core 也不认识 alg_widget），所以名字有两份；
+// 这里用 static_assert 钉死，写错在编译期报，而不是运行时静默查不到值。
+static_assert(std::string_view(ALG_STYLE_BACKGROUND) == alg::style_names::kBackground);
+static_assert(std::string_view(ALG_STYLE_TEXT_COLOR) == alg::style_names::kTextColor);
+static_assert(std::string_view(ALG_STYLE_BORDER_COLOR) == alg::style_names::kBorderColor);
+static_assert(std::string_view(ALG_STYLE_BORDER_RADIUS) == alg::style_names::kBorderRadius);
+static_assert(std::string_view(ALG_STYLE_BORDER_WIDTH) == alg::style_names::kBorderWidth);
+static_assert(std::string_view(ALG_STYLE_PADDING_X) == alg::style_names::kPaddingX);
+static_assert(std::string_view(ALG_STYLE_PADDING_Y) == alg::style_names::kPaddingY);
+static_assert(std::string_view(ALG_STYLE_GRADIENT_START) == alg::style_names::kGradientStart);
+static_assert(std::string_view(ALG_STYLE_GRADIENT_END) == alg::style_names::kGradientEnd);
+static_assert(std::string_view(ALG_STYLE_GRADIENT_AXIS) == alg::style_names::kGradientAxis);
+static_assert(std::string_view(ALG_STYLE_PRESS_OFFSET_X) == alg::style_names::kPressOffsetX);
+static_assert(std::string_view(ALG_STYLE_PRESS_OFFSET_Y) == alg::style_names::kPressOffsetY);
+static_assert(std::string_view(ALG_STYLE_FONT_SIZE) == alg::style_names::kFontSize);
+static_assert(ALG_STYLE_ANY_STATE == alg::kAnyState);
+
+namespace {
 
 // ---- 句柄 = 索引 + 世代 + 类型标签（不是地址）------------------------------
 // 对照 ExDUIR 的 HandleTable + _handle_validate：失效句柄（已销毁 / 世代过期 /
@@ -617,6 +641,98 @@ void ALG_CALL alg_widget_request_frame(alg_widget* widget, float delay_ms) {
 
 void ALG_CALL alg_widget_invalidate(alg_widget* widget) {
     if (alg::Widget* w = as_widget(widget)) w->invalidate();
+}
+
+// ===========================================================================
+//  命名样式属性
+//
+//  为什么写值就在这里 invalidate：值真的变了就该重画，这是内核的责任。
+//  调用方（样式层/脚本）只需要关心"我想让它是多少"，不必记着"改完要通知重绘"。
+// ===========================================================================
+
+namespace {
+
+/// 状态下标校验：-1（任意）或 0..ALG_STATE_COUNT-1 都接受，其余当作"任意"
+int32_t style_state(int32_t state) noexcept {
+    return (state >= 0 && state < ALG_STATE_COUNT) ? state : ALG_STYLE_ANY_STATE;
+}
+
+void style_write_changed(alg::Widget* w, bool changed) {
+    if (changed) w->invalidate();
+}
+
+} // namespace
+
+void ALG_CALL alg_widget_set_style_number(alg_widget* widget, const char* name_utf8, float value,
+                                          int32_t state) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || name_utf8 == nullptr) return;
+    style_write_changed(w, w->style_values().set_number(name_utf8, value, style_state(state)));
+}
+
+void ALG_CALL alg_widget_set_style_color(alg_widget* widget, const char* name_utf8,
+                                         alg_color color, int32_t state) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || name_utf8 == nullptr) return;
+    style_write_changed(w, w->style_values().set_color(name_utf8, to_color(color),
+                                                      style_state(state)));
+}
+
+void ALG_CALL alg_widget_set_style_string(alg_widget* widget, const char* name_utf8,
+                                          const char* value_utf8, int32_t state) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || name_utf8 == nullptr) return;
+    style_write_changed(w, w->style_values().set_string(name_utf8,
+                                                       value_utf8 != nullptr ? value_utf8 : "",
+                                                       style_state(state)));
+}
+
+void ALG_CALL alg_widget_set_style_color_all(alg_widget* widget, const char* name_utf8,
+                                             alg_color color) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || name_utf8 == nullptr) return;
+    style_write_changed(w, w->style_values().set_color_all(name_utf8, to_color(color)));
+}
+
+float ALG_CALL alg_widget_style_number(const alg_widget* widget, const char* name_utf8,
+                                       float fallback, int32_t state) {
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    if (w == nullptr || name_utf8 == nullptr) return fallback;
+    return w->style_values().number(name_utf8, fallback, style_state(state));
+}
+
+alg_color ALG_CALL alg_widget_style_color(const alg_widget* widget, const char* name_utf8,
+                                          alg_color fallback, int32_t state) {
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    if (w == nullptr || name_utf8 == nullptr) return fallback;
+    const alg::Color c = w->style_values().color(name_utf8, to_color(fallback), style_state(state));
+    return alg_color{c.r, c.g, c.b, c.a};
+}
+
+const char* ALG_CALL alg_widget_style_string(const alg_widget* widget, const char* name_utf8,
+                                             const char* fallback_utf8, int32_t state) {
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    const char* fallback = fallback_utf8 != nullptr ? fallback_utf8 : "";
+    if (w == nullptr || name_utf8 == nullptr) return fallback;
+    const std::string_view view =
+        w->style_values().string(name_utf8, fallback, style_state(state));
+    // 视图指向内核里的 std::string，生命周期与"下次改该属性"绑定，调用方不需要释放
+    return view.data() == nullptr ? fallback : view.data();
+}
+
+void ALG_CALL alg_widget_clear_style(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr) return;
+    style_write_changed(w, w->style_values().clear());
+}
+
+uint32_t ALG_CALL alg_widget_style_revision(const alg_widget* widget) {
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    return w == nullptr ? 0u : w->style_values().revision();
 }
 
 // ===========================================================================

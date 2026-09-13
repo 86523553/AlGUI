@@ -20,11 +20,10 @@ struct IconButtonState {
     int32_t    align = ALGUI_ICON_LEFT;
     float      icon_side = 0.0f;      ///< <=0 → 用图像原始高度
     float      gap = 8.0f;
-    float      radius = 6.0f;
-    float      padding_x = 12.0f;
-    alg_color  bg[ALG_STATE_COUNT]{};
-    alg_color  fg[ALG_STATE_COUNT]{};
     int32_t    activations = 0;
+    // 颜色与几何**不再存这里**：它们走命名样式属性（alg_widget_style_*），
+    // 于是一份样式表就能改扩展控件的外观 —— 与内置按钮走的是同一条通道。
+    // 只有"图标本身"和"图标怎么摆"留作控件私有状态。
 };
 
 /// 每个扩展状态块开头放一个魔数。作用：调用方把 icon_button 句柄传给 image_button 的
@@ -49,18 +48,13 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
     switch (event) {
         case ALG_WE_INIT:
             // user_data 是零初始化原始内存，必须在这里把每个字段写实
+            // 颜色/几何走样式属性，所以这里只初始化控件私有字段
             state->magic = kIconMagic;
             state->icon = nullptr;
             state->align = ALGUI_ICON_LEFT;
-            for (int i = 0; i < ALG_STATE_COUNT; ++i) {
-                state->bg[i] = alg_color{62, 102, 168, 255};
-                state->fg[i] = alg_color{240, 244, 250, 255};
-            }
-            state->bg[ALG_STATE_HOVER]    = alg_color{80, 124, 198, 255};
-            state->bg[ALG_STATE_PRESSED]  = alg_color{44, 76, 128, 255};
-            state->bg[ALG_STATE_CHECKED]  = alg_color{46, 134, 96, 255};
-            state->bg[ALG_STATE_DISABLED] = alg_color{64, 66, 72, 255};
-            state->fg[ALG_STATE_DISABLED] = alg_color{168, 170, 176, 255};
+            state->icon_side = 0.0f;
+            state->gap = 8.0f;
+            state->activations = 0;
             return 1;
 
         case ALG_WE_ACTIVATE:
@@ -77,10 +71,22 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
                                       ? widget_state : ALG_STATE_NORMAL;
 
             const alg_rect body = alg_widget_get_bounds(self);
-            alg_canvas_fill_round_rect(canvas, &body, state->radius, state->bg[index]);
+
+            // 颜色与几何从**命名样式属性**读：默认值在这里当 fallback，
+            // 样式表（或 setter）写过就用写过的值。扩展控件因此天然可被样式化。
+            const alg_color bg = alg_widget_style_color(self, ALG_STYLE_BACKGROUND,
+                                                       alg_color{62, 102, 168, 255}, index);
+            const alg_color fg = alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR,
+                                                       alg_color{240, 244, 250, 255}, index);
+            const float radius = alg_widget_style_number(self, ALG_STYLE_BORDER_RADIUS, 6.0f,
+                                                        ALG_STYLE_ANY_STATE);
+            const float padding_x = alg_widget_style_number(self, ALG_STYLE_PADDING_X, 12.0f,
+                                                           ALG_STYLE_ANY_STATE);
+
+            alg_canvas_fill_round_rect(canvas, &body, radius, bg);
 
             const char* text = alg_widget_get_text(self);
-            const float inner_width = body.w - state->padding_x * 2.0f;
+            const float inner_width = body.w - padding_x * 2.0f;
 
             // 图标尺寸
             float icon_w = 0.0f;
@@ -117,7 +123,7 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
                 }
                 if (has_text) {
                     const alg_rect text_rect{left, y, total_w, text_size.h};
-                    alg_canvas_draw_text(canvas, self, text, &text_rect, state->fg[index],
+                    alg_canvas_draw_text(canvas, self, text, &text_rect, fg,
                                          ALG_ALIGN_CENTER, ALG_VALIGN_MIDDLE);
                 }
                 return 1;
@@ -138,7 +144,7 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
             if (has_text) {
                 // 宽度多给 1px：measure 与 draw 的取整差可能把最后一个字挤掉
                 const alg_rect text_rect{text_x, body.y, text_size.w + 1.0f, body.h};
-                alg_canvas_draw_text(canvas, self, text, &text_rect, state->fg[index],
+                alg_canvas_draw_text(canvas, self, text, &text_rect, fg,
                                      ALG_ALIGN_LEFT, ALG_VALIGN_MIDDLE);
             }
             return 1;
@@ -296,33 +302,32 @@ void ALG_CALL algui_icon_button_set_gap(alg_widget* widget, float gap) {
     }
 }
 
+// 几何/颜色的 setter 现在只是"写命名样式属性"的薄封装。
+// 好处：样式表能用同一批名字改它（不需要给扩展控件专门写一套样式映射），
+// 而"值没变就不重绘"这件事由内核统一处理，setter 里连 invalidate 都不用写。
 void ALG_CALL algui_icon_button_set_radius(alg_widget* widget, float radius) {
-    if (auto* state = static_cast<IconButtonState*>(state_of(widget, kIconMagic))) {
-        state->radius = radius;
-        alg_widget_invalidate(widget);
+    if (state_of(widget, kIconMagic) != nullptr) {
+        alg_widget_set_style_number(widget, ALG_STYLE_BORDER_RADIUS, radius, ALG_STYLE_ANY_STATE);
     }
 }
 
 void ALG_CALL algui_icon_button_set_padding(alg_widget* widget, float padding_x) {
-    if (auto* state = static_cast<IconButtonState*>(state_of(widget, kIconMagic))) {
-        state->padding_x = padding_x;
-        alg_widget_invalidate(widget);
+    if (state_of(widget, kIconMagic) != nullptr) {
+        alg_widget_set_style_number(widget, ALG_STYLE_PADDING_X, padding_x, ALG_STYLE_ANY_STATE);
     }
 }
 
 void ALG_CALL algui_icon_button_set_bg(alg_widget* widget, int32_t state, alg_color color) {
     if (state < 0 || state >= ALG_STATE_COUNT) return;
-    if (auto* data = static_cast<IconButtonState*>(state_of(widget, kIconMagic))) {
-        data->bg[state] = color;
-        alg_widget_invalidate(widget);
+    if (state_of(widget, kIconMagic) != nullptr) {
+        alg_widget_set_style_color(widget, ALG_STYLE_BACKGROUND, color, state);
     }
 }
 
 void ALG_CALL algui_icon_button_set_fg(alg_widget* widget, int32_t state, alg_color color) {
     if (state < 0 || state >= ALG_STATE_COUNT) return;
-    if (auto* data = static_cast<IconButtonState*>(state_of(widget, kIconMagic))) {
-        data->fg[state] = color;
-        alg_widget_invalidate(widget);
+    if (state_of(widget, kIconMagic) != nullptr) {
+        alg_widget_set_style_color(widget, ALG_STYLE_TEXT_COLOR, color, state);
     }
 }
 

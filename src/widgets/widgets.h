@@ -9,6 +9,8 @@
 #pragma once
 
 #include "core/engine.h"
+#include "core/style_names.h"
+#include "core/style_values.h"
 #include "core/types.h"
 #include "core/widget.h"
 
@@ -32,6 +34,8 @@ public:
 /// 按钮按状态调色板。
 /// 对照 ExDUIR 的 BUTTONEX_PROP_* / XCGUI 的五态图：
 /// 这里用"颜色 + 几何"表达同样的能力，不依赖图片素材。
+/// 注意：它是**语法糖**，真正被绘制读取的是控件里的命名样式属性
+/// （alg_widget_set_style_* / ALG_STYLE_*）—— theme 只是批量写进去的一层壳。
 struct ButtonTheme {
     Color bg[state_index(WidgetState::Count)]{};      ///< 背景，按状态索引
     Color border[state_index(WidgetState::Count)]{};  ///< 边框
@@ -53,6 +57,11 @@ struct ButtonTheme {
 /// 默认按钮主题（深色系）。alg_button_get_default_theme 会把它导出给调用方改
 ButtonTheme default_button_theme();
 
+/// 把主题批量写进控件的命名样式属性（这就是 alg_button_set_theme 的实现）
+void apply_button_theme(StyleValues& values, const ButtonTheme& theme);
+/// 反过来把命名样式属性读成主题（alg_button_get_theme 用；没设过的项回落到默认值）
+ButtonTheme read_button_theme(const StyleValues& values);
+
 /// 按钮：状态调色板 + 圆角/边框/渐变 + 选中态 + 焦点环 + 点击回调。
 /// 刻意**不含**特效（涟漪/缩放/发光）—— 效果属于"样式/扩展层"，
 /// 内置控件只负责绘制与状态，不该把某种动效焊死在核心里。
@@ -63,12 +72,9 @@ public:
     void paint(Canvas& c) override;
     bool interactive() const noexcept override { return true; }
 
-    ButtonTheme&       theme() noexcept { return theme_; }
-    const ButtonTheme& theme() const noexcept { return theme_; }
-    void set_theme(const ButtonTheme& t) { theme_ = t; }
-
-private:
-    ButtonTheme theme_{};
+    /// 兼容入口：读/写整套主题（写 = 批量写样式属性）
+    void set_theme(const ButtonTheme& t) { apply_button_theme(style_values_, t); }
+    ButtonTheme theme() const { return read_button_theme(style_values_); }
 };
 
 } // namespace alg

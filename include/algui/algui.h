@@ -282,6 +282,55 @@ ALG_API void        ALG_CALL alg_widget_request_frame(alg_widget* widget, float 
 /* 只失效该控件矩形（状态变化时用；由系统合并脏区，避免整窗重绘） */
 ALG_API void        ALG_CALL alg_widget_invalidate(alg_widget* widget);
 
+/* ---- 命名样式属性（声明式样式层的落点）---------------------------------
+   控件持有"名字 → 纯值（数/色/串）"的小表，色值可带状态维度。
+   内置控件与扩展控件都按名字读自己的绘制参数，于是样式层不需要认识任何控件的 setter：
+   写名字就行。这正是 XCGUI 那套"每个属性硬编码进 80 个函数"要避免的东西。
+
+   写值返回 void，但**值没变时不会动版本号、也不会重绘**（内核自己做差异判断，
+   不让调用方去记"改完要 InvalidateRect"—— ExDUIR 就把这件事留给了调用方）。
+
+   **内核不做层叠**：查找顺序固定为「状态精确项 > 任意状态项 > 调用方给的 fallback」。
+   "哪条规则赢"属于声明式层（选择器/特异性/伪类）的职责，内核只负责存与取。
+   所以：只想覆盖某一状态就写该状态；想让某属性**所有状态同值**就用
+   alg_widget_set_style_color_all（它会清掉该属性的按状态项）。 */
+#define ALG_STYLE_ANY_STATE (-1)          /* 该值对所有状态生效；具体状态项优先 */
+#define ALG_STYLE_BACKGROUND    "background-color"
+#define ALG_STYLE_TEXT_COLOR    "color"
+#define ALG_STYLE_BORDER_COLOR  "border-color"
+#define ALG_STYLE_BORDER_RADIUS "border-radius"
+#define ALG_STYLE_BORDER_WIDTH  "border-width"
+#define ALG_STYLE_PADDING_X     "padding-x"
+#define ALG_STYLE_PADDING_Y     "padding-y"
+#define ALG_STYLE_GRADIENT_START "gradient-start"
+#define ALG_STYLE_GRADIENT_END   "gradient-end"
+#define ALG_STYLE_GRADIENT_AXIS  "gradient-axis"    /* 0 = 纵向，非 0 = 横向 */
+#define ALG_STYLE_PRESS_OFFSET_X "press-offset-x"
+#define ALG_STYLE_PRESS_OFFSET_Y "press-offset-y"
+#define ALG_STYLE_FONT_SIZE      "font-size"
+
+ALG_API void ALG_CALL alg_widget_set_style_number(alg_widget* widget, const char* name_utf8,
+                                                 float value, int32_t state);
+ALG_API void ALG_CALL alg_widget_set_style_color(alg_widget* widget, const char* name_utf8,
+                                                alg_color color, int32_t state);
+/* 该属性所有状态同色：写"任意状态"项并清掉按状态项（内置控件的默认主题会预填 6 个状态，
+   所以不加这一条时，"只写任意状态"会被状态项盖住 —— 这是确定的查找顺序，不是 bug） */
+ALG_API void ALG_CALL alg_widget_set_style_color_all(alg_widget* widget, const char* name_utf8,
+                                                     alg_color color);
+ALG_API void ALG_CALL alg_widget_set_style_string(alg_widget* widget, const char* name_utf8,
+                                                 const char* value_utf8, int32_t state);
+ALG_API float ALG_CALL alg_widget_style_number(const alg_widget* widget, const char* name_utf8,
+                                              float fallback, int32_t state);
+ALG_API alg_color ALG_CALL alg_widget_style_color(const alg_widget* widget, const char* name_utf8,
+                                                 alg_color fallback, int32_t state);
+/* 返回的指针在下次改该属性前有效（内核里的字符串视图，不是调用方要释放的东西） */
+ALG_API const char* ALG_CALL alg_widget_style_string(const alg_widget* widget,
+                                                    const char* name_utf8,
+                                                    const char* fallback_utf8, int32_t state);
+ALG_API void ALG_CALL alg_widget_clear_style(alg_widget* widget);
+/* 版本号：每次真实变化 +1。样式层用它判断"要不要重新求值/是否发生战斗" */
+ALG_API uint32_t ALG_CALL alg_widget_style_revision(const alg_widget* widget);
+
 /* ---- 图像资源 ---------------------------------------------------------- */
 typedef struct alg_image alg_image;
 
