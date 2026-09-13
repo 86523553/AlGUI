@@ -51,6 +51,39 @@ static_assert(std::string_view(ALG_STYLE_PRESS_OFFSET_Y) == alg::style_names::kP
 static_assert(std::string_view(ALG_STYLE_FONT_SIZE) == alg::style_names::kFontSize);
 static_assert(ALG_STYLE_ANY_STATE == alg::kAnyState);
 
+// ---- 控件级事件与归一化按键也必须逐值一致 -----------------------------------
+// 这两组不是"查表翻译"而是**直接强转**过 C 边界的：
+//   custom_proc_thunk: static_cast<int32_t>(info.kind)；alg_window_inject_key 同理。
+// 于是"加一个事件/键时只改了一边"会静默错位（调用方收到的是另一个事件），
+// 这类 bug 属于最难查的那种。钉在编译期，成本是零。
+static_assert(static_cast<int>(alg::WidgetEventKind::Paint)        == ALG_WE_PAINT);
+static_assert(static_cast<int>(alg::WidgetEventKind::PointerDown)  == ALG_WE_POINTER_DOWN);
+static_assert(static_cast<int>(alg::WidgetEventKind::PointerUp)    == ALG_WE_POINTER_UP);
+static_assert(static_cast<int>(alg::WidgetEventKind::PointerMove)  == ALG_WE_POINTER_MOVE);
+static_assert(static_cast<int>(alg::WidgetEventKind::PointerLeave) == ALG_WE_POINTER_LEAVE);
+static_assert(static_cast<int>(alg::WidgetEventKind::KeyDown)      == ALG_WE_KEY_DOWN);
+static_assert(static_cast<int>(alg::WidgetEventKind::Tick)         == ALG_WE_TICK);
+static_assert(static_cast<int>(alg::WidgetEventKind::Activate)     == ALG_WE_ACTIVATE);
+static_assert(static_cast<int>(alg::WidgetEventKind::Destroy)      == ALG_WE_DESTROY);
+static_assert(static_cast<int>(alg::WidgetEventKind::Init)         == ALG_WE_INIT);
+static_assert(static_cast<int>(alg::WidgetEventKind::TextInput)    == ALG_WE_TEXT_INPUT);
+static_assert(static_cast<int>(alg::WidgetEventKind::FocusIn)      == ALG_WE_FOCUS_IN);
+static_assert(static_cast<int>(alg::WidgetEventKind::FocusOut)     == ALG_WE_FOCUS_OUT);
+
+static_assert(static_cast<int>(alg::Key::Unknown)   == ALG_KEY_NONE);
+static_assert(static_cast<int>(alg::Key::Tab)       == ALG_KEY_TAB);
+static_assert(static_cast<int>(alg::Key::Space)     == ALG_KEY_SPACE);
+static_assert(static_cast<int>(alg::Key::Enter)     == ALG_KEY_ENTER);
+static_assert(static_cast<int>(alg::Key::Escape)    == ALG_KEY_ESCAPE);
+static_assert(static_cast<int>(alg::Key::Left)      == ALG_KEY_LEFT);
+static_assert(static_cast<int>(alg::Key::Right)     == ALG_KEY_RIGHT);
+static_assert(static_cast<int>(alg::Key::Up)        == ALG_KEY_UP);
+static_assert(static_cast<int>(alg::Key::Down)      == ALG_KEY_DOWN);
+static_assert(static_cast<int>(alg::Key::Backspace) == ALG_KEY_BACKSPACE);
+static_assert(static_cast<int>(alg::Key::Delete)    == ALG_KEY_DELETE);
+static_assert(static_cast<int>(alg::Key::Home)      == ALG_KEY_HOME);
+static_assert(static_cast<int>(alg::Key::End)       == ALG_KEY_END);
+
 namespace {
 
 // ---- 句柄 = 索引 + 世代 + 类型标签（不是地址）------------------------------
@@ -146,6 +179,8 @@ int custom_proc_thunk(alg::Widget& self, const alg::WidgetEventInfo& info, void*
     api.ctrl = info.ctrl ? 1 : 0;
     api.alt = info.alt ? 1 : 0;
     api.delta = info.delta;
+    // 仅 TextInput 有效；指针由窗口/后端持有，生命周期到这次回调返回为止（公共头里写明了）
+    api.text_utf8 = info.text_utf8;
 
     return bridge->fn(widget_handle(&self), static_cast<int32_t>(info.kind), &api,
                       bridge->user);
@@ -297,6 +332,11 @@ alg_widget* ALG_CALL alg_button_create(alg_widget* parent, const alg_rect* rect,
 void ALG_CALL alg_widget_destroy(alg_widget* widget) {
     alg::Widget* w = as_widget(widget);
     if (w == nullptr) return;
+    // 被销毁的控件如果正拿着焦点，先把焦点摘掉：窗口里的 focus_ 是裸指针，
+    // 留着它就是下一帧的 use-after-free（控件自己收到 FocusOut，也才有机会收尾）。
+    if (alg::Window* win = w->window(); win != nullptr && win->focused() == w) {
+        win->set_focus(nullptr);
+    }
     if (auto owned = w->detach_from_parent()) {
         owned.reset();          // 析构 → 从引擎注册表注销
     } else {
@@ -459,8 +499,16 @@ void ALG_CALL alg_widget_set_cursor(alg_widget* widget, alg_cursor cursor) {
 void ALG_CALL alg_window_inject_key(alg_window* window, alg_key key, int shift) {
     alg::Window* win = as_window(window);
     if (win == nullptr) return;
-    if (key < ALG_KEY_NONE || key > ALG_KEY_DOWN) key = ALG_KEY_NONE;
+    // 范围用**最后一个合法值**而不是某个中间值：加键时只改这一处（曾经写成 ALG_KEY_DOWN，
+    // 于是新加的 Home/End/退格 注入进来就被当成非法值吃掉了）
+    if (key < ALG_KEY_NONE || key > ALG_KEY_END) key = ALG_KEY_NONE;
     win->inject_key(static_cast<alg::Key>(key), shift != 0);
+}
+
+void ALG_CALL alg_window_inject_text(alg_window* window, const char* text_utf8) {
+    alg::Window* win = as_window(window);
+    if (win == nullptr || text_utf8 == nullptr) return;
+    win->inject_text(text_utf8);
 }
 
 void* ALG_CALL alg_window_native_handle(alg_window* window) {

@@ -84,14 +84,26 @@ void Window::ensure_surface(int w, int h) {
 }
 
 // ---------------------------------------------------------------- 焦点 ----
+/// 焦点变化必须让**控件自己**知道（不只是画个焦点环）：
+/// 文本类控件要用它启停光标闪烁，而且这条路径要覆盖鼠标点击 / Tab / 程序化聚焦三种来源。
+/// 顺序刻意是"先改 focused() 状态，再投事件"—— 控件在事件里查询 focused() 得到的
+/// 一定是新状态（否则 FocusOut 里还会看到自己"仍然被聚焦"）。
 void Window::set_focus(Widget* widget) {
     if (focus_ == widget) return;
     if (focus_ != nullptr) {
         focus_->set_focused(false);
         focus_->set_focus_visible(false);
+        WidgetEventInfo info;
+        info.kind = WidgetEventKind::FocusOut;
+        focus_->on_widget_event(info);
     }
     focus_ = widget;
-    if (focus_ != nullptr) focus_->set_focused(true);
+    if (focus_ != nullptr) {
+        focus_->set_focused(true);
+        WidgetEventInfo info;
+        info.kind = WidgetEventKind::FocusIn;
+        focus_->on_widget_event(info);
+    }
     invalidate();
 }
 
@@ -281,6 +293,24 @@ void Window::handle_key_down(Key key, bool shift) {
     }
 }
 
+/// 字符输入：只投给焦点控件。
+///
+/// 与 handle_key_down 的分工是刻意的（两个库都没分清楚这条线）：
+///   * KeyDown  → 归一化按键：导航（方向/Home/End/Tab）与删除（退格/Delete）
+///   * TextInput→ 字符本身：插入
+/// 可打印字符会两条都到（Win32 是 WM_KEYDOWN + WM_CHAR；X11 是同一次 KeyPress）。
+/// 编辑类控件必须在 KeyDown 里**认领**它要用的控制键并返回非 0，
+/// 否则空格/回车会被下面那套"默认激活"逻辑吃掉（那是给按钮准备的）。
+///
+/// 没有焦点控件时字符被丢弃：不是错误，只是"没人接收"。
+void Window::handle_text_input(const char* text_utf8) {
+    if (focus_ == nullptr || text_utf8 == nullptr || text_utf8[0] == '\0') return;
+    WidgetEventInfo info;
+    info.kind = WidgetEventKind::TextInput;
+    info.text_utf8 = text_utf8;
+    focus_->on_widget_event(info);
+}
+
 // ---------------------------------------------------------------- 动画 ----
 void Window::advance_animation(float dt_ms) {
     if (root_ == nullptr) return;
@@ -304,9 +334,10 @@ void Window::on_event(const Event& ev) {
         case EventKind::PointerDown:  handle_pointer_down(ev.x, ev.y); break;
         case EventKind::PointerUp:    handle_pointer_up(ev.x, ev.y); break;
         case EventKind::KeyDown:      handle_key_down(ev.key, ev.shift); break;
+        case EventKind::TextInput:    handle_text_input(ev.text_utf8); break;
         case EventKind::Timer:        advance_animation(ev.delta > 0.0f ? ev.delta : 16.0f); break;
         case EventKind::Close:        engine_.quit(); break;
-        default:                      break;      // Wheel / TextInput / Focus / DPI：v0.3 再接
+        default:                      break;      // Wheel / Focus / DPI：v0.3 再接
     }
 }
 
@@ -322,6 +353,10 @@ void Window::inject_mouse(int evt, float x, float y) {
 
 void Window::inject_key(Key key, bool shift) {
     handle_key_down(key, shift);
+}
+
+void Window::inject_text(const char* text_utf8) {
+    handle_text_input(text_utf8);
 }
 
 void Window::inject_tick(float dt_ms) {

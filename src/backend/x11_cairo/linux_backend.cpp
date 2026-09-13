@@ -574,6 +574,60 @@ public:
 // ===========================================================================
 //  平台后端：Xlib
 // ===========================================================================
+
+// ---- 字符输入：keysym → Unicode 码点 → UTF-8 -------------------------------
+//
+// 为什么不直接用 XLookupString 写满的那个 buffer：
+//   XLookupString 按**当前 locale 的编码**填字节（C locale 下是 Latin-1，zh_CN.UTF-8 下是
+//   UTF-8，别的 locale 又是别的），同一份代码在不同环境下产出不同字节 —— 这正是
+//   "外层统一 UTF-8"这条规则要消灭的东西。keysym → 码点的映射是确定性的：
+//     * 0x20..0x7E：可打印 ASCII，keysym 值就是码点
+//     * 0x01000000 起：X11 的 Unicode 键区，低 21 位就是码点（拉丁扩展、希腊、CJK 都在这里）
+//   其余（功能键、0x80..0xFF 的 Latin-1 区）本项目不当作可输入字符 —— 记成限制而不是猜。
+//
+// 限制（明确写下，不假装支持）：没有 XIC/输入法，所以中文/日文等需要 IME 的输入在这个后端
+// 拿不到候选窗与 preedit。要真正支持得 XOpenIM/XCreateIC + XFilterEvent + XNSpotLocation，
+// 那是独立一步；Windows 侧靠 WM_CHAR，输入法文本是自带的（已经能用）。
+uint32_t keysym_to_codepoint(KeySym keysym) {
+    const uint32_t value = static_cast<uint32_t>(keysym);
+    if (value >= 0x20u && value <= 0x7Eu) return value;
+    if (value >= 0x01000000u) {
+        const uint32_t codepoint = value & 0x1FFFFFu;
+        // 代理区与超范围直接拒绝：宁可丢一个字符，也不产出非法 UTF-8 让渲染层去猜
+        if (codepoint >= 0xD800u && codepoint <= 0xDFFFu) return 0;
+        if (codepoint > 0x10FFFFu) return 0;
+        return codepoint;
+    }
+    return 0;
+}
+
+std::string codepoint_to_utf8(uint32_t cp) {
+    std::string out;
+    if (cp < 0x80u) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
+    return out;
+}
+
+/// 字符输入的暂存区：Event::text_utf8 要活到 on_event 返回，而 X 事件是逐条处理的，
+/// 所以放一个线程局部的 string 复用，不为每个字符去分配堆内存。
+std::string& text_input_buffer() {
+    static thread_local std::string buffer;
+    return buffer;
+}
+
 class X11Platform final : public Platform {
 public:
     bool init(std::string& err) override;
@@ -806,7 +860,19 @@ void X11Platform::dispatch(XEvent& ev) {
                 out.y = static_cast<float>(ev.xbutton.y);
                 break;
             case KeyPress: {
-                const KeySym keysym = XLookupKeysym(&ev.xkey, 0);
+                // XLookupString 一次给出"归一化键"和"字符"，并且**已经算进 Shift/CapsLock**
+                // （XLookupKeysym(ev,0) 给的是无修饰的键，Shift+2 会变成 '2' 而不是 '@'）。
+                char buffer[32] = {};
+                KeySym keysym = NoSymbol;
+                XLookupString(&ev.xkey, buffer, sizeof(buffer) - 1, &keysym, nullptr);
+                // 兜底：XKB 没起来时 XLookupString 可能给不出 keysym，那就退到"按 Shift 选层级"
+                if (keysym == NoSymbol) {
+                    keysym = XLookupKeysym(&ev.xkey, (ev.xkey.state & ShiftMask) ? 1 : 0);
+                }
+
+                const bool ctrl = (ev.xkey.state & ControlMask) != 0;
+                const bool alt = (ev.xkey.state & Mod1Mask) != 0;
+
                 Key key = Key::Unknown;
                 switch (keysym) {
                     case XK_Tab:      key = Key::Tab; break;
@@ -818,12 +884,43 @@ void X11Platform::dispatch(XEvent& ev) {
                     case XK_Right:    key = Key::Right; break;
                     case XK_Up:       key = Key::Up; break;
                     case XK_Down:     key = Key::Down; break;
-                    default: return;
+                    case XK_BackSpace: key = Key::Backspace; break;
+                    case XK_Delete:
+                    case XK_KP_Delete: key = Key::Delete; break;
+                    case XK_Home:
+                    case XK_KP_Home:  key = Key::Home; break;
+                    case XK_End:
+                    case XK_KP_End:   key = Key::End; break;
+                    default: break;
                 }
-                out.kind = EventKind::KeyDown;
-                out.key = key;
-                out.ctrl = (ev.xkey.state & ControlMask) != 0;
-                out.alt = (ev.xkey.state & Mod1Mask) != 0;
+
+                const uint32_t codepoint = keysym_to_codepoint(keysym);
+
+                if (key != Key::Unknown) {
+                    // 键事件**立刻**投递（下面还要可能再投一条字符事件，而 out 只有一份）
+                    Event key_ev;
+                    key_ev.kind = EventKind::KeyDown;
+                    key_ev.key = key;
+                    key_ev.shift = out.shift;
+                    key_ev.ctrl = ctrl;
+                    key_ev.alt = alt;
+                    if (w.cb != nullptr) w.cb->on_event(key_ev);
+
+                    // 空格是"既是键又是字符"的那一类：Win32 上它是 WM_KEYDOWN + WM_CHAR 两条消息，
+                    // 这里必须也送两条，否则 X11 上编辑框收不到空格（它靠 TEXT_INPUT 插入字符）。
+                    // 其余控制键（方向/退格/Tab/回车…）没有字符，就此结束。
+                    if (codepoint == 0) return;
+                } else if (ctrl || alt) {
+                    // 带 Ctrl/Alt 的组合键（Ctrl+A/C/V…）不是文本，别把 'a' 插进编辑框
+                    return;
+                }
+
+                if (codepoint == 0) return;
+                std::string& text = text_input_buffer();
+                text = codepoint_to_utf8(codepoint);
+                if (text.empty()) return;
+                out.kind = EventKind::TextInput;
+                out.text_utf8 = text.c_str();
                 break;
             }
             case FocusIn:

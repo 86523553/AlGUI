@@ -85,7 +85,13 @@ typedef enum alg_key {
     ALG_KEY_LEFT   = 5,
     ALG_KEY_RIGHT  = 6,
     ALG_KEY_UP     = 7,
-    ALG_KEY_DOWN   = 8
+    ALG_KEY_DOWN   = 8,
+    /* 编辑类控件需要的键（追加在末尾，旧值一个没动 —— 句柄/事件/键都是稳定编号）。
+       注意：这些键**不会**产生 ALG_WE_TEXT_INPUT（它们是控制键，不是字符）。 */
+    ALG_KEY_BACKSPACE = 9,
+    ALG_KEY_DELETE    = 10,
+    ALG_KEY_HOME      = 11,
+    ALG_KEY_END       = 12
 } alg_key;
 
 /* ---- 描述结构体（首字段 struct_size 用于版本演进） --------------------- */
@@ -190,8 +196,13 @@ ALG_API alg_widget* ALG_CALL alg_window_focused_widget(alg_window* window);
 /* ---- 光标 ------------------------------------------------------------- */
 ALG_API void ALG_CALL alg_widget_set_cursor(alg_widget* widget, alg_cursor cursor);
 
-/* ---- 测试钩子：注入按键（用于无头验证 Tab/空格 激活路径） -------------- */
+/* ---- 测试钩子：注入按键/字符（用于无头验证 Tab/空格 激活与文本输入路径） */
 ALG_API void ALG_CALL alg_window_inject_key(alg_window* window, alg_key key, int shift);
+/* 注入一批字符输入（等价于键盘或输入法送来了一段文本）。UTF-8、NUL 结尾。
+   为什么需要它：字符输入的真源头在平台层（Win32 的 WM_CHAR、X11 的 XLookupString），
+   无头自检里敲不了键盘；把"平台 → 焦点控件"这一段留成可注入的，测试才能覆盖
+   "字符真的进了控件"这条链路，而不是只覆盖控件自己的插入逻辑。 */
+ALG_API void ALG_CALL alg_window_inject_text(alg_window* window, const char* text_utf8);
 ALG_API void ALG_CALL alg_window_inject_tick(alg_window* window, float dt_ms);
 
 /* ==========================================================================
@@ -241,7 +252,26 @@ typedef enum alg_widget_event {
        重要：user_data 是**零初始化的原始内存**，C++ 默认成员初始化器不会执行，
        自定义状态请在这里初始化。
        事件 id 是稳定编号，不代表时间顺序。 */
-    ALG_WE_INIT
+    ALG_WE_INIT,
+    /* 字符输入（v0.7 追加，id 排在末尾所以旧值不受影响）：
+       info->text_utf8 是这一批字符（UTF-8，NUL 结尾），**只投给焦点控件**。
+       与 ALG_WE_KEY_DOWN 的分工（这是两个库都没分清楚的那条线）：
+         * KeyDown 只带归一化按键（方向键/退格/删除/Home/End/Tab/回车…），用来做导航与删除；
+         * TextInput 只带**字符**，用来插入。
+       可打印字符（含空格）两条都会到：Win32 是 WM_KEYDOWN + WM_CHAR，X11 是同一次 KeyPress
+       既映射键又产出字符。编辑控件因此必须"在 KeyDown 里认领控制键并返回非 0"，
+       否则空格会被窗口的默认逻辑当成按钮激活。
+       指针生命周期只到回调返回为止（后端栈上的缓冲）。 */
+    ALG_WE_TEXT_INPUT,
+    /* 焦点进/出（v0.7 追加）：控件拿到/失去焦点时各来一次。
+       为什么控件级事件里必须有它：窗口级早就有 FocusGained/FocusLost，但那只告诉你
+       "窗口"被激活了。文本类控件要的是"**我**被聚焦了"—— 光标该开始闪、该停止闪，
+       而且要覆盖所有聚焦来源（鼠标点击 / Tab / alg_widget_set_focus），
+       不能只在自己收到 PointerDown 时猜。ExDUIR 用 WM_SETFOCUS/KILLFOCUS 投给对象过程、
+       XCGUI 用 XE_FOCUS/XE_KILLFOCUS，都是同一个位置的东西。
+       时序：FocusOut 时 focused() 已经是 0，FocusIn 时已经是 1（先改状态再投事件）。 */
+    ALG_WE_FOCUS_IN,
+    ALG_WE_FOCUS_OUT
 } alg_widget_event;
 
 typedef struct alg_widget_event_info {
@@ -250,6 +280,10 @@ typedef struct alg_widget_event_info {
     int32_t     key;          /* alg_key */
     int32_t     shift, ctrl, alt;
     float       delta;        /* ALG_WE_TICK 的帧间隔(ms) */
+    /* 仅 ALG_WE_TEXT_INPUT 有效：这一批字符（UTF-8，NUL 结尾）。
+       追加在结构体**末尾**并保持 struct_size 语义 —— 老调用方按旧结构体读前几个字段仍然正确，
+       新字段只在收到 ALG_WE_TEXT_INPUT 时才被读。生命周期只到回调返回。 */
+    const char* text_utf8;
 } alg_widget_event_info;
 
 /* 控件过程：返回非 0 表示"已处理"；ALG_WE_TICK 返回非 0 表示"还要下一帧" */

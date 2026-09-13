@@ -85,7 +85,16 @@ enum class WidgetEventKind {
     /// 注意：user_data 是**零初始化的原始内存**，C++ 的默认成员初始化器不会执行，
     /// 所以自定义状态请在这里初始化。
     /// （事件 id 是稳定编号，不代表时间顺序，Init 只是排在枚举末尾以免改动旧值）
-    Init
+    Init,
+    /// 字符输入：info.text_utf8 是本批字符（UTF-8），**只投给焦点控件**。
+    /// 与 KeyDown 的分工：KeyDown 管控制键（导航/删除），TextInput 管插入字符。
+    /// 公共 ABI 的 ALG_WE_TEXT_INPUT 与本枚举**逐值对应**（thunk 直接转 int32 传出去），
+    /// 所以新事件只能追加在末尾 —— 中间插一个就会把后面所有事件的编号顶掉。
+    TextInput,
+    /// 焦点进/出：覆盖所有聚焦来源（点击 / Tab / 程序化 set_focus），
+    /// 文本类控件靠它启停光标闪烁。投递前先改好 focused() 状态。
+    FocusIn,
+    FocusOut
 };
 
 struct WidgetEventInfo {
@@ -98,6 +107,9 @@ struct WidgetEventInfo {
     bool    ctrl = false;
     bool    alt = false;
     float   delta = 0.0f;       ///< Tick 的 dt(ms)
+    /// 仅 TextInput 有效：本批字符（UTF-8，NUL 结尾）。
+    /// 生命周期只到 proc 返回为止 —— 内容由后端/窗口持有，控件**不要**保存这个指针。
+    const char* text_utf8 = nullptr;
 };
 
 /// 控件类的过程函数：一个函数收全部控件级事件（返回非 0 = 已处理）

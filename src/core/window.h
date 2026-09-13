@@ -66,9 +66,10 @@ public:
     /// 离屏渲染成 PNG（无头自检 / 截图）；w/h <= 0 时取客户区尺寸
     bool render_offscreen_png(const std::string& path_utf8, int w, int h);
 
-    /// 测试钩子：注入鼠标 / 按键 / 帧（无头验证交互与动画路径）
+    /// 测试钩子：注入鼠标 / 按键 / 字符 / 帧（无头验证交互、文本输入与动画路径）
     void inject_mouse(int evt, float x, float y);
     void inject_key(Key key, bool shift);
+    void inject_text(const char* text_utf8);
     void inject_tick(float dt_ms);
 
     // ---- WindowCallbacks：单一入口 ----
@@ -87,6 +88,8 @@ private:
     void handle_pointer_down(float x, float y);
     void handle_pointer_up(float x, float y);
     void handle_key_down(Key key, bool shift);
+    /// 字符输入（只投给焦点控件）
+    void handle_text_input(const char* text_utf8);
     void advance_animation(float dt_ms);
 
     Engine&  engine_;

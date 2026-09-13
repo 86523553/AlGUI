@@ -42,16 +42,66 @@ std::unordered_map<HWND, FrameState> g_frames;
 /// 归一化按键：VK_* → alg::Key（core 只认归一化后的键）
 Key map_vk(WPARAM vk) {
     switch (vk) {
-        case VK_TAB:    return Key::Tab;
-        case VK_SPACE:  return Key::Space;
-        case VK_RETURN: return Key::Enter;
-        case VK_ESCAPE: return Key::Escape;
-        case VK_LEFT:   return Key::Left;
-        case VK_RIGHT:  return Key::Right;
-        case VK_UP:     return Key::Up;
-        case VK_DOWN:   return Key::Down;
-        default:        return Key::Unknown;
+        case VK_TAB:      return Key::Tab;
+        case VK_SPACE:    return Key::Space;
+        case VK_RETURN:   return Key::Enter;
+        case VK_ESCAPE:   return Key::Escape;
+        case VK_LEFT:     return Key::Left;
+        case VK_RIGHT:    return Key::Right;
+        case VK_UP:       return Key::Up;
+        case VK_DOWN:     return Key::Down;
+        // 编辑类控件要用的键。注意 VK_BACK 与 WM_CHAR 的 '\b' 是**同一个物理键的两条消息**：
+        // 这里映射成 Key::Backspace（删除动作），WM_CHAR 那条会被下面的控制字符过滤掉，
+        // 于是"退格"只有一条路径 —— 两库那种"键和字符都插一遍"的双份输入就是这样来的。
+        case VK_BACK:     return Key::Backspace;
+        case VK_DELETE:   return Key::Delete;
+        case VK_HOME:     return Key::Home;
+        case VK_END:      return Key::End;
+        default:          return Key::Unknown;
     }
+}
+
+/// UTF-16 → UTF-8（平台边界转换；内核一律 UTF-8）
+std::string narrow_utf16(std::wstring_view utf16) {
+    if (utf16.empty()) return {};
+    const int n = ::WideCharToMultiByte(CP_UTF8, 0, utf16.data(), static_cast<int>(utf16.size()),
+                                        nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, utf16.data(), static_cast<int>(utf16.size()), out.data(), n,
+                          nullptr, nullptr);
+    return out;
+}
+
+/// 代理对的另一半：WM_CHAR 送来的是 **UTF-16 码元**，BMP 之外的字符会是连续两条消息
+/// （高位代理 + 低位代理）。不拼回去就会让 emoji 一进来就被劈成两个非法码元 ——
+/// 这正是 XCGUI "一个 wchar_t 一个 item" 那套的根因，不能在后端重复它。
+/// 状态放在匿名命名空间的线程局部里：它只在"相邻两条 WM_CHAR"之间有意义。
+thread_local wchar_t g_pending_high_surrogate = 0;
+
+/// 把一条 WM_CHAR 转成 UTF-8 文本；返回空串表示"这不是字符"（控制字符或代理对被拆开）
+std::string char_message_to_utf8(wchar_t unit) {
+    // 控制字符一律不当文本：回车/退格/Tab/Esc 各自有 Key 事件（见 map_vk），
+    // 否则同一个键会既触发动作又被插进文本里
+    if (unit < 0x20 || unit == 0x7F) {
+        g_pending_high_surrogate = 0;
+        return {};
+    }
+
+    if (unit >= 0xD800 && unit <= 0xDBFF) {          // 高位代理：先存着，等配对
+        g_pending_high_surrogate = unit;
+        return {};
+    }
+    if (unit >= 0xDC00 && unit <= 0xDFFF) {          // 低位代理
+        const wchar_t high = g_pending_high_surrogate;
+        g_pending_high_surrogate = 0;
+        if (high == 0) return {};                    // 落单的低位代理：丢弃（不产生非法 UTF-8）
+        const wchar_t pair[2] = {high, unit};
+        return narrow_utf16(std::wstring_view(pair, 2));
+    }
+    g_pending_high_surrogate = 0;
+    const wchar_t one[1] = {unit};
+    return narrow_utf16(std::wstring_view(one, 1));
 }
 
 HCURSOR load_cursor(int cursor) {
@@ -169,6 +219,16 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 ev.shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
                 ev.ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 ev.alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+                post(cb, ev);
+                return 0;
+            }
+            case WM_CHAR: {
+                // 字符输入。WM_CHAR 由 TranslateMessage 从 WM_KEYDOWN 派生（消息循环里已经调过），
+                // 所以这里拿到的就是"最终该插入的字符"——粘字符、输入法、Alt 码都走这一条。
+                const std::string utf8 = char_message_to_utf8(static_cast<wchar_t>(wparam));
+                if (utf8.empty()) return 0;              // 控制字符/半个代理对：不是文本
+                ev.kind = EventKind::TextInput;
+                ev.text_utf8 = utf8.c_str();             // 生命周期到 post() 返回为止（同步调用）
                 post(cb, ev);
                 return 0;
             }
