@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -39,6 +40,40 @@ namespace alg {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+/// 图像：包一层 cairo image surface。
+/// 说明：cairo 只自带 PNG 解码（cairo_surface_create_from_png），
+/// 想让 Linux 支持 JPEG 得引入 libjpeg/gdk-pixbuf —— 这是**能力差异**，
+/// 通过 Capabilities 在运行期上报，而不是在核心里写 #ifdef。
+class CairoImage final : public Image {
+public:
+    explicit CairoImage(cairo_surface_t* surface) : surface_(surface) {
+        if (surface_ != nullptr) {
+            size_ = SizeF{static_cast<float>(cairo_image_surface_get_width(surface_)),
+                          static_cast<float>(cairo_image_surface_get_height(surface_))};
+        }
+    }
+    ~CairoImage() override {
+        if (surface_ != nullptr) cairo_surface_destroy(surface_);
+    }
+
+    SizeF size() const noexcept override { return size_; }
+    cairo_surface_t* surface() const noexcept { return surface_; }
+
+private:
+    cairo_surface_t* surface_ = nullptr;
+    SizeF            size_{};
+};
+
+/// PNG 内存流读取回调
+cairo_status_t png_read_cb(void* closure, unsigned char* data, unsigned int length) {
+    auto* ctx = static_cast<std::pair<const uint8_t*, size_t>*>(closure);
+    if (length > ctx->second) return CAIRO_STATUS_READ_ERROR;
+    std::memcpy(data, ctx->first, length);
+    ctx->first += length;
+    ctx->second -= length;
+    return CAIRO_STATUS_SUCCESS;
+}
 
 double now_ms() {
     using clock = std::chrono::steady_clock;
@@ -154,6 +189,9 @@ public:
     void  pop_clip() override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
+    void  draw_image(const Image& image, const RectF& dst, uint8_t opacity) override;
+    void  draw_image_rect(const Image& image, const RectF& dst, const RectF& src,
+                          uint8_t opacity) override;
 
 private:
     bool rebuild();
@@ -456,6 +494,28 @@ void CairoSurface::draw_text(const TextRun& run, const RectF& rect, Color c, HAl
     pango_cairo_show_layout(cr_, layout_);
 }
 
+void CairoSurface::draw_image(const Image& image, const RectF& dst, uint8_t opacity) {
+    const SizeF size = image.size();
+    draw_image_rect(image, dst, RectF{0.0f, 0.0f, size.w, size.h}, opacity);
+}
+
+void CairoSurface::draw_image_rect(const Image& image, const RectF& dst, const RectF& src,
+                                   uint8_t opacity) {
+    if (cr_ == nullptr) return;
+    const auto* cairo_image = dynamic_cast<const CairoImage*>(&image);
+    if (cairo_image == nullptr || cairo_image->surface() == nullptr) return;
+    if (empty(dst) || empty(src)) return;
+
+    cairo_save(cr_);
+    cairo_translate(cr_, dst.x, dst.y);
+    cairo_scale(cr_, dst.w / src.w, dst.h / src.h);
+    cairo_set_source_surface(cr_, cairo_image->surface(), -src.x, -src.y);
+    cairo_rectangle(cr_, 0.0, 0.0, src.w, src.h);
+    cairo_clip(cr_);
+    cairo_paint_with_alpha(cr_, static_cast<double>(opacity) / 255.0);
+    cairo_restore(cr_);
+}
+
 class CairoBackend final : public RenderBackend {
 public:
     bool init(std::string& err) override {
@@ -472,10 +532,42 @@ public:
     }
     void destroy_surface(Surface* s) override { delete s; }
 
+    Image* load_image_from_file(const std::string& utf8_path, std::string& err) override {
+        cairo_surface_t* surface = cairo_image_surface_create_from_png(utf8_path.c_str());
+        if (surface == nullptr) {
+            err = "创建 surface 失败";
+            return nullptr;
+        }
+        if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+            err = "只能解码 PNG（cairo 自带解码器），或文件不存在";
+            cairo_surface_destroy(surface);
+            return nullptr;
+        }
+        return new CairoImage(surface);
+    }
+
+    Image* load_image_from_memory(const void* data, size_t size, std::string& err) override {
+        if (data == nullptr || size == 0) {
+            err = "参数无效";
+            return nullptr;
+        }
+        std::pair<const uint8_t*, size_t> ctx{static_cast<const uint8_t*>(data), size};
+        cairo_surface_t* surface = cairo_image_surface_create_from_png_stream(png_read_cb, &ctx);
+        if (surface == nullptr || cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+            err = "只能解码 PNG 内存数据";
+            if (surface != nullptr) cairo_surface_destroy(surface);
+            return nullptr;
+        }
+        return new CairoImage(surface);
+    }
+
+    void destroy_image(Image* image) override { delete image; }
+
     Capabilities capabilities() const override {
-        // cairo 1.16 不合成 COLR/CPAL 彩色字体；软件光栅（无 GPU）
+        // cairo 1.16 不合成 COLR/CPAL 彩色字体；软件光栅（无 GPU）；自带解码器只有 PNG
         return Capabilities{"cairo + pango", /*gpu*/ false, /*color_emoji*/ false,
-                            /*frame_scheduling*/ true, /*dpi_awareness*/ false};
+                            /*frame_scheduling*/ true, /*dpi_awareness*/ false,
+                            /*image_png*/ true, /*image_jpeg*/ false};
     }
 };
 

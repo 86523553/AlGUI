@@ -58,6 +58,8 @@ struct Capabilities {
     bool color_emoji = false;       ///< 是否能合成 COLR/CPAL 彩色字体
     bool frame_scheduling = false;  ///< 是否支持动画帧调度
     bool dpi_awareness = false;     ///< 是否支持 DPI 感知
+    bool image_png = false;         ///< 能解码 PNG
+    bool image_jpeg = false;        ///< 能解码 JPEG（Windows/WIC 有，Linux/cairo 没有）
 };
 
 // ---------------------------------------------------------------------------

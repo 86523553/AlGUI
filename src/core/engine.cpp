@@ -62,8 +62,10 @@ bool Engine::init(const EngineConfig& cfg) {
 
 void Engine::shutdown() {
     if (!initialized_) return;
-    // 顺序很重要：窗口依赖 render/platform，必须先拆窗口
+    // 顺序很重要：窗口依赖 render/platform，图像也要在后端销毁前释放
     windows_.clear();
+    images_.clear();
+    image_cache_.clear();
     if (render_) { render_->shutdown(); render_.reset(); }
     if (platform_) { platform_->shutdown(); platform_.reset(); }
     initialized_ = false;
@@ -160,6 +162,63 @@ Widget* Engine::create_widget_of_class(const std::string& class_name, Widget* pa
 
 Capabilities Engine::capabilities() const {
     return capabilities_;
+}
+
+// ---------------------------------------------------------------- 图像 ----
+ImageResource* Engine::load_image_file(const std::string& utf8_path) {
+    if (!initialized_) {
+        set_error("引擎未初始化");
+        return nullptr;
+    }
+    if (const auto it = image_cache_.find(utf8_path); it != image_cache_.end()) {
+        return it->second;                       // 同路径复用（图标常被多个控件共用）
+    }
+
+    std::string err;
+    Image* raw = render_->load_image_from_file(utf8_path, err);
+    if (raw == nullptr) {
+        set_error("加载图像失败: " + utf8_path + (err.empty() ? "" : (" (" + err + ")")));
+        return nullptr;
+    }
+
+    auto resource = std::make_unique<ImageResource>(*this, *render_, raw, raw->size(), utf8_path);
+    ImageResource* result = resource.get();
+    images_.push_back(std::move(resource));
+    image_cache_.emplace(utf8_path, result);
+    return result;
+}
+
+ImageResource* Engine::load_image_memory(const void* data, size_t size) {
+    if (!initialized_ || data == nullptr || size == 0) {
+        set_error("load_image_memory: 参数无效");
+        return nullptr;
+    }
+    std::string err;
+    Image* raw = render_->load_image_from_memory(data, size, err);
+    if (raw == nullptr) {
+        set_error("解码内存图像失败" + (err.empty() ? "" : (": " + err)));
+        return nullptr;
+    }
+    auto resource = std::make_unique<ImageResource>(*this, *render_, raw, raw->size(), std::string{});
+    ImageResource* result = resource.get();
+    images_.push_back(std::move(resource));
+    return result;
+}
+
+ImageResource* Engine::find_image(Handle handle) const {
+    return reinterpret_cast<ImageResource*>(
+        image_handles().get(handle, HandleTag::Image));
+}
+
+void Engine::destroy_image(ImageResource* image) {
+    if (image == nullptr) return;
+    if (!image->path().empty()) image_cache_.erase(image->path());
+    for (auto it = images_.begin(); it != images_.end(); ++it) {
+        if (it->get() == image) {
+            images_.erase(it);                   // 析构 → 释放后端图像 + 句柄
+            return;
+        }
+    }
 }
 
 } // namespace alg

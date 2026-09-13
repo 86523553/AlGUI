@@ -15,6 +15,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(ALGUI_CORE_SOURCES
   src/core/text.cpp
   src/core/handles.cpp
+  src/core/image.cpp
   src/core/widget.cpp
   src/core/widget_class.cpp
   src/core/window.cpp
@@ -22,6 +23,9 @@ set(ALGUI_CORE_SOURCES
   src/widgets/label.cpp
   src/widgets/button.cpp
   src/abi/algui_abi.cpp
+  # 扩展控件：只用公共 C ABI 实现，放在内核之外。
+  # 它跟 src/core、src/backend 没有任何编译依赖 —— 只有 include/algui 的两个头。
+  extras/algui_extras.cpp
 )
 
 if(WIN32)

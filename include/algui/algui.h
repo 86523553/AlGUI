@@ -144,6 +144,12 @@ ALG_API void ALG_CALL alg_widget_set_font_size(alg_widget* widget, float size);
 ALG_API void ALG_CALL alg_widget_set_text_wrap(alg_widget* widget, int wrap);
 ALG_API void ALG_CALL alg_widget_set_text_align(alg_widget* widget, alg_halign h, alg_valign v);
 ALG_API int  ALG_CALL alg_widget_kind_of(const alg_widget* widget);   /* alg_widget_kind，非法句柄返回 -1 */
+/* 视觉状态裁决结果（禁用 > 按下 > 选中 > 悬停 > 焦点 > 正常）。
+   内置控件用自家调色板；**自定义控件也用它**，这样状态判断只有一处实现。
+   注意命名：这个函数**不能**叫 alg_widget_state —— 那会与上面的 alg_widget_state
+   类型同名，在 C++ 里函数名会把类型名遮住（C 里更是直接冲突），调用方就再也拿不到
+   alg_widget_state 这个类型了。C ABI 头里"类型名与函数名不得重名"是硬规矩。 */
+ALG_API int32_t ALG_CALL alg_widget_get_state(const alg_widget* widget);
 
 typedef void (ALG_CALL *alg_click_fn)(alg_widget* widget, void* user);
 ALG_API void ALG_CALL alg_widget_on_click(alg_widget* widget, alg_click_fn fn, void* user);
@@ -276,6 +282,33 @@ ALG_API void        ALG_CALL alg_widget_request_frame(alg_widget* widget, float 
 /* 只失效该控件矩形（状态变化时用；由系统合并脏区，避免整窗重绘） */
 ALG_API void        ALG_CALL alg_widget_invalidate(alg_widget* widget);
 
+/* ---- 图像资源 ---------------------------------------------------------- */
+typedef struct alg_image alg_image;
+
+/* 从文件加载（UTF-8 路径）。Windows/WIC 支持 PNG/JPEG/BMP/GIF；Linux/cairo 自带只有 PNG，
+   能力差异用 alg_engine_backend_info 的 ALG_CAP_PNG / ALG_CAP_JPEG 查询 */
+ALG_API alg_image*  ALG_CALL alg_image_load(alg_engine* engine, const char* path_utf8);
+ALG_API alg_image*  ALG_CALL alg_image_load_memory(alg_engine* engine, const void* data, size_t size);
+ALG_API void        ALG_CALL alg_image_destroy(alg_image* image);
+ALG_API alg_size    ALG_CALL alg_image_size(alg_image* image);
+/* 取控件所属引擎（自定义控件里加载图像需要它） */
+ALG_API alg_engine* ALG_CALL alg_widget_engine(alg_widget* widget);
+
+/* 图像绘制 */
+ALG_API void ALG_CALL alg_canvas_draw_image(alg_canvas* canvas, alg_image* image,
+                                           const alg_rect* dst, uint8_t opacity);
+ALG_API void ALG_CALL alg_canvas_draw_image_rect(alg_canvas* canvas, alg_image* image,
+                                                const alg_rect* dst, const alg_rect* src,
+                                                uint8_t opacity);
+/* 九宫格拉伸：四角不缩放、四边单向缩放、中心双向缩放。
+   src 可为 NULL（用整张图）；给 src 就能对"精灵图里的某一格"做九宫格。
+   实现在核外（拼 9 次 draw_image_rect），后端不必各写一遍 */
+ALG_API void ALG_CALL alg_canvas_draw_image_nine(alg_canvas* canvas, alg_image* image,
+                                                const alg_rect* dst, const alg_rect* src,
+                                                float margin_left, float margin_top,
+                                                float margin_right, float margin_bottom,
+                                                uint8_t opacity);
+
 /* ---- 缓动（自定义动画直接用；对应 ExDUIR 的 Easing 库） ---------------- */
 ALG_API float ALG_CALL alg_easing_linear(float t);
 ALG_API float ALG_CALL alg_easing_in_cubic(float t);
@@ -288,6 +321,8 @@ ALG_API float ALG_CALL alg_easing_out_back(float t);
 #define ALG_CAP_COLOR_EMOJI 0x2u
 #define ALG_CAP_TIMERS      0x4u   /* 支持动画帧调度 */
 #define ALG_CAP_DPI_AWARE   0x8u
+#define ALG_CAP_PNG         0x10u  /* 能解码 PNG */
+#define ALG_CAP_JPEG        0x20u  /* 能解码 JPEG */
 
 typedef struct alg_backend_info {
     uint32_t struct_size;      /* = sizeof(alg_backend_info) */

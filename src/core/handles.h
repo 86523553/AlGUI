@@ -34,7 +34,8 @@ enum class HandleTag : uint32_t {
     None = 0,
     Engine = 1,
     Window = 2,
-    Widget = 3
+    Widget = 3,
+    Image = 4
 };
 
 class HandleTable {
@@ -69,6 +70,7 @@ private:
 HandleTable& engine_handles();
 HandleTable& window_handles();
 HandleTable& widget_handles();
+HandleTable& image_handles();
 
 // ---- 小工具：句柄 ↔ 指针 ----------------------------------------------
 inline Handle handle_of(const void* ptr) noexcept {

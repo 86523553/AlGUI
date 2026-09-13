@@ -4,7 +4,8 @@
 
 吸收 `ExDUIR` 的分层与扩展点设计、`XCGUI` 的声明式与自包含取向，同时把它们已知的结构性缺陷在架构层面挡掉（见「设计与两库的对照」）。
 
-当前版本 **v0.1**：引擎初始化 / 窗口 / 消息泵 / 控件树 / 标签 / 按钮 / 无头离屏渲染。
+当前版本 **v0.4**：引擎初始化 / 窗口 / 消息泵 / 控件树 / 标签 / 按钮 / **图像层（WIC·cairo 解码 + 九宫格）** /
+**扩展控件（图标按钮 · 状态图片按钮）** / 无头离屏渲染。
 
 ---
 
@@ -66,6 +67,23 @@
 
 `src/widgets/` 放具体控件（container / label / button），每个控件一个文件，对应 ExDUIR 的 `Class_*.cpp` 习惯。
 
+`extras/` 放**扩展控件**（图标按钮、状态图片按钮）。它跟 `src/core`、`src/backend`、`src/widgets`
+**没有任何编译依赖**，只 include 公共头两枚（`algui.h` + `algui_extras.h`）：
+
+```
+        ┌──────────────────────────────────────────────┐
+        │  extras/algui_extras.cpp                     │  ← 只用公共 C ABI，
+        │  图标按钮 · 状态图片按钮 · 九宫格 · 五态图    │     内核一行不改
+        └───────────────────────┬──────────────────────┘
+                                │ alg_widget_class_register / alg_canvas_* / alg_image_*
+        ┌───────────────────────▼──────────────────────┐
+        │  include/algui/algui.h（+ algui_extras.h）    │
+        └──────────────────────────────────────────────┘
+```
+
+**这就是"可扩展"的可执行证明**：如果哪天 `extras/` 里需要 `#include "core/…"`，
+说明扩展点缺了东西，应该补 ABI，而不是把内核头文件暴露出去。
+
 ---
 
 ## 三、与两库的对照
@@ -76,7 +94,7 @@
 | 注册表式扩展（类 / 布局 / 效果） | ExDUIR | 方向一致，v0.1 先用继承实现，v0.2 换成注册表 + 工厂 |
 | 类型化句柄 + 引用计数 | ExDUIR | 引擎实例内的控件注册表做句柄校验（v0.1） |
 | 子类化接管窗口消息 | ExDUIR | `SetWindowSubclass` + `WindowCallbacks` |
-| 声明式 UI（XML 布局 / 样式 / 资源包 / 设计器） | **XCGUI** | 规划在 v0.3（`tools/`），作为可选的加载层，不侵入内核 |
+| 声明式 UI（XML 布局 / 样式 / 资源包 / 设计器） | **XCGUI** | 规划在 v0.5（JSON + CSS 式文本，**不用二进制资源包**），作为可选的加载层，不侵入内核 |
 | 横切关注点收敛（光标 / IME / 透明） | XCGUI | 归 core 的 `Window` 统一处理，控件只画自己 |
 | 自包含、零外部依赖 | XCGUI | v0.1 只依赖系统 SDK（D2D/DWrite/WIC/COM） |
 | 公共头泄漏后端类型 | ❌ ExDUIR | 规则 1 挡掉 |
@@ -174,9 +192,10 @@ Linux 首次出图时，**按钮上显示的是标签的文字**。原因：Linu
 | 键盘激活 | ✅ | `Btn_OnEventKeyDown` | ✅ 空格/回车 → `activate()` |
 | Tab 导航 | ✅ `TABSTOP` | ⚠️ | ✅ Tab / Shift+Tab |
 | 鼠标手型 | `SetCursor(IDC_HAND)` | `XBtn_EnableCursorHand` | ✅ `ALG_CURSOR_HAND` |
-| 状态图片 / 九宫格拉伸 | ✅ `drawimagefromgrid` | ✅ `bStretch` | ⏳ 待图像层 |
-| 图标 + 图标位置 | ✅ `ICONPOSITION` | `SetIcon/SetIconAlign` | ⏳ 待图像层 |
-| 多帧动画按钮 | ⚠️ 靠 GIF 背景 | ✅ `AddAnimationFrame` | ⏳ 待图像层 |
+| 状态图片 / 九宫格拉伸 | ✅ `drawimagefromgrid` | ✅ `bStretch` | ✅ `extras/` 状态图片按钮（`alg_canvas_draw_image_nine`，可选九宫格边距） |
+| 图标 + 图标位置 | ✅ `ICONPOSITION` | `SetIcon/SetIconAlign` | ✅ `extras/` 图标按钮（左 / 右 / 上，图标尺寸与间距可调） |
+| 五态图（一张横排图按状态取格） | ⚠️ | ✅ | ✅ `algui_image_button_set_states_in_row(w, 5)` |
+| 多帧动画按钮 | ⚠️ 靠 GIF 背景 | ✅ `AddAnimationFrame` | ⏳ 图像层已就绪，差帧索引 + 帧调度（v0.4 后续） |
 | Tooltip | ✅ | ✅ | ⏳ |
 | 主题包 / 声明式样式 | 二进制主题包 | XML + 伪 CSS + `.res` | ⏳ 计划 **JSON + CSS 式文本**（不用二进制） |
 
@@ -259,6 +278,34 @@ MyState* st = alg_widget_user_data(w);
 实际是 0，`progress += dt/0` 直接变成 inf，动画当场结束）。
 初始化逻辑请写在 `INIT` 里 —— 它对应 ExDUIR 的 `WM_CREATE`、易语言的 `#事件_创建`。
 
+配套的一条实践：`proc` 只可能被自己那个类调用，所以 `proc` 里直接用
+`alg_widget_user_data(self)`；但**公开的 setter 必须校验**（调用方可能传错句柄）。
+`extras/` 的做法是每个状态块开头放一个魔数，setter 校验不通过就静默忽略：
+
+```c
+void* state_of(alg_widget* w, uint32_t magic) {
+    void* data = alg_widget_user_data(w);
+    if (data == nullptr) return nullptr;                        /* 内置控件：没有私有数据 */
+    return *static_cast<uint32_t*>(data) == magic ? data : nullptr;   /* 不是这个类 */
+}
+```
+
+代价 4 字节，换来"把内置按钮句柄传给图标按钮 setter"这种误用不写坏内存（自检里就有这一项）。
+
+### 5. C ABI 头里"类型名"和"函数名"不得重名（踩过）
+
+图像层加了一个查询函数，顺手命名为 `alg_widget_state()` —— 而同一个头文件里
+`alg_widget_state` **已经是状态枚举的类型名**。后果：
+
+* C++ 里函数声明会把同名的类型名**遮住**，`algui.hpp` 里凡是写 `alg_widget_state state`
+  的形参全部报 `C2061: 语法错误: 标识符`（类型不见了）；
+* C 里更直接：typedef 与函数名在同一标识符命名空间，属于冲突。
+
+已改名为 `alg_widget_get_state()`（与 `alg_widget_get_bounds` / `alg_widget_get_text` 一致）。
+
+**规矩**：公共头里新增标识符前，先搜一遍是否已被类型名占用。C 的类型名不是独立命名空间，
+不像 C++ 的 struct tag 那样能"重名共存"。
+
 ---
 
 ## 八、验证
@@ -269,12 +316,12 @@ build\Release\algui_demo.exe --selftest
 
 它做四件事并输出 `algui_selftest.png`：
 
-1. 建引擎 → 建窗口 → 建控件树
-2. 注入鼠标（悬停/按下）与按键（空格激活、Tab/Shift+Tab 导航）
+1. 建引擎 → 建窗口 → 建控件树（内置按钮 + 自定义控件 + 扩展控件 + 素材加载）
+2. 注入鼠标（悬停/按下）与按键（空格激活、Tab/Shift+Tab 导航）；把鼠标移到"状态图片按钮"上验证取格切换
 3. 把控件树离屏渲染成位图
-4. 编码成 PNG，退出码 0 表示成功
+4. 编码成 PNG，退出码 0 表示成功（素材缺失会显式失败，不会静默跳过）
 
-这条路径覆盖了全部关键链路：**ABI → 控件树 → 命中测试 → 状态裁决 → 主题调色板 → 渐变/圆角/边框 → UTF-8 文本 → DWrite/Pango 排版 → D2D/Cairo 绘制 → 回读 → PNG**。
+这条路径覆盖了全部关键链路：**ABI → 控件树 → 命中测试 → 状态裁决 → 主题调色板 → 渐变/圆角/边框 → 图片解码/九宫格 → UTF-8 文本 → DWrite/Pango 排版 → D2D/Cairo 绘制 → 回读 → PNG**。
 
 ### 窗口路径也必须自测：`--window-selftest`
 
@@ -284,7 +331,7 @@ build\Release\algui_demo.exe --window-selftest
 
 它**自己开窗 → 自己抓窗口客户区像素 → 自己关窗**，并做两件事：
 
-1. 在 4 个已知位置采样，与主题期望值比对（容差 16）
+1. 在 11 个已知位置采样，与主题期望值比对（容差 16）
 2. 把抓到的窗口画面导出成 `algui_window_capture.bmp` 供人眼复核
 
 ```
@@ -292,7 +339,17 @@ build\Release\algui_demo.exe --window-selftest
 [AlGUI]   采样 内置选中背景 (706,100) 期望 #2E8660 实得 #2E8660  OK
 [AlGUI]   采样 窗口背景     (880,460) 期望 #202124 实得 #202124  OK
 [AlGUI]   采样 自定义控件底色 (780,182) 期望 #383E4A 实得 #383E4A  OK
+[AlGUI]   采样 九宫格·左上角(红,不缩放) (330,210) 期望 #DC4646 实得 #DC4646  OK
+[AlGUI]   采样 九宫格·左边(黄,单向) (332,226) 期望 #E6DC50 实得 #E6DC50  OK
+[AlGUI]   采样 九宫格·中心(蓝,双向) (350,226) 期望 #3C6EC8 实得 #3C6EC8  OK
+[AlGUI]   采样 五态图·正常格 (540,226) 期望 #3E66A8 实得 #3E66A8  OK
+[AlGUI]   采样 五态图·悬停格 (740,226) 期望 #507CC6 实得 #507CC6  OK
+[AlGUI]   采样 图标按钮底色(setter 设的) ( 40,226) 期望 #60529C 实得 #60529C  OK
+[AlGUI]   采样 图标按钮(上排,大圆角) (236,214) 期望 #464A56 实得 #464A56  OK
 ```
+
+九宫格的三个采样点分工明确：**角必须 1:1 不被拉扁（红）、边只单向拉伸（黄）、中心双向拉伸（蓝）**。
+换成"整体拉伸"的实现，第一个点就会先挂 —— 这类错误肉眼几乎看不出来。
 
 **为什么必须单独测这条路径**：离屏渲染走得通，不代表画面能正确落到窗口上 ——
 这个"呈现"步骤曾经只测了离屏，结果窗口里全是横向条纹（详见下一条）。
@@ -306,6 +363,42 @@ D3D11 暂存纹理的 `RowPitch` 会按 256 字节对齐（900×4 = 3600，实�
 修复：先按行打包成连续缓冲，再交给 GDI。教训是**"渲染正确"和"呈现正确"是两件事**，
 必须分别验证。
 
+### 图像层：解码在后端，拼装在 ABI 层
+
+"图标按钮 / 状态图片 / 主题素材"的共同前置是图像层。分层方式：
+
+| 职责 | 归属 | 理由 |
+|---|---|---|
+| 解码（PNG/JPEG/BMP/GIF → 像素） | 后端（WIC / cairo-image） | 只有后端知道自家图形栈有什么解码器 |
+| 贴图（含 `src` 子矩形、透明度、缩放） | 后端 `Canvas::draw_image_rect` | 缩放与采样是后端的事（D2D 是 `DrawBitmap`，cairo 是 `scale+paint`） |
+| **九宫格** | **ABI 层**（`alg_canvas_draw_image_nine`） | 拼 9 次 `draw_image_rect` 而已，**不该让每个后端各写一遍** |
+| 资源生命周期 | `src/core/image.cpp`，**归引擎所有** | 与句柄表同一个生命周期模型；引擎销毁即释放，不需要引用计数 |
+
+`alg_canvas_draw_image_nine` 的 `src` 参数可为 `NULL`（用整张图），也可以指向**精灵图里的某一格** ——
+所以"五态图 + 九宫格"这种组合（XCGUI 的 `bStretch` 常用在五态图上）不需要额外 API。
+
+素材是 **`tools/dev/make_assets.py` 生成的**（纯 stdlib，不依赖 Pillow），而生成的 PNG 也入库：
+别人拿到仓库直接能跑自检，不必先装 Python。素材颜色刻意做成"四角红/橙/紫/青、上下边绿、左右边黄、中心蓝"，
+就是为了让九宫格能被**逐像素断言**，而不是靠眼睛看"好像没拉变形"。
+
+### 第五个真 bug：精灵图模式下的"缺图回退"把取格索引也改掉了
+
+状态图片按钮要同时支持两种素材组织方式，第一版把它们的回退逻辑写在了一起：
+
+```c
+alg_image* image = state->images[index];
+if (image == nullptr) { image = state->images[ALG_STATE_NORMAL]; index = ALG_STATE_NORMAL; }
+```
+
+在**每个状态一张图**的模式里这是对的；但在**一张横排五态图**的模式里，用户只会往"正常态槽"里放整条图，
+于是 `index` 被一起改回 0 —— 状态变成悬停时**反而画回了第 1 格**。
+
+抓它的正是窗口像素断言：`悬停格 (740,226) 期望 #507CC6 实得 #3E66A8 不符 ✘`。
+（值得强调：`alg_widget_get_state()` 返回的是 1，"状态裁决"是对的，"取格"是错的 ——
+**只断言函数返回值是查不出这类问题的，必须断言像素**。）
+
+修复：两种模式分开处理 —— 精灵图模式只改"取第几格"、绝不换图；每态一图模式才做缺图回退。
+
 ### 帧路径：脏区重绘 + 只传送脏区
 
 第一版每帧都做"整窗重绘 + 整窗回读（1.7MB×2）+ 全屏位块传送"，动画明显发卡。现在改成：
@@ -318,7 +411,7 @@ D3D11 暂存纹理的 `RowPitch` 会按 256 字节对齐（900×4 = 3600，实�
 - **实测帧间隔**：用 `steady_clock` 测真实间隔而不是请求值 —— Windows 定时器粒度约 15.6ms，
   用请求值会让动画忽快忽慢
 
-实测（`--window-selftest` 输出）：**脏区重绘 0.27 ms/帧**，约占 60fps 预算的 4%。
+实测（`--window-selftest` 输出）：**脏区重绘 0.33 ms/帧**，约占 60fps 预算的 5%。
 
 ### 效果不焊在控件里
 
@@ -341,6 +434,21 @@ ui.button({28, 148, 180, 44}, "渐变背景")
 
 用 CRTP 保证链式不丢类型（`.theme(...)` 之后还能接 `.on_click(...)`）。
 它与 C ABI 混用同一批句柄，不引入虚表、不影响 ABI 契约。
+
+扩展控件也有自己的链式封装（`include/algui/algui_extras.hpp`，同样 header-only）：
+
+```cpp
+algui::Extras extras(engine);            // 构造函数里就 algui_extras_register
+algui::Ui ui(root);
+
+algui::image_button(ui, {324, 204, 180, 44}, "九宫格皮肤")
+    .image(ALG_STATE_NORMAL, skin)
+    .nine_margins(16.0f);
+```
+
+注意这里是**自由函数 `algui::image_button(ui, …)`**，而不是 `Ui::image_button()` ——
+`extras` 是可选的，如果为了扩展控件去改 `algui.hpp` 里的 `Ui`，那所有不用扩展的人都要跟着重编译。
+**"内核不为扩展而复编译"这条思路，在 C++ 封装层同样适用。**
 
 ### 与 ExDUIR 的 API 兼容性（有意不做"完全兼容"）
 
@@ -426,8 +534,9 @@ X11 的 `X.h` 里 `#define None 0L`，于是 C++ 的 `Key::None` 在 Linux 侧�
 
 | 版本 | 内容 |
 |---|---|
-| v0.4 | **控件一个个补齐**（都作为扩展实现，不改内核）：ExDUIR 的渐变按钮 / 图标按钮 / CheckButton / RadioButton / Switch / NavButton / ListButton；XCGUI 的状态图片按钮、五态图按钮。需要先做图像层 |
-| v0.4 | **图像层**：图片解码（WIC / cairo-image）+ UTF-8 路径 + 工程内资产寻址 + 九宫格拉伸 —— 这是"图标按钮 / 状态图片 / 主题素材"的共同前置 |
+| ~~v0.4~~ ✅ | **图像层**：图片解码（WIC / cairo-image）+ UTF-8 路径 + 工程内资产寻址 + 九宫格拉伸 |
+| ~~v0.4~~ ✅ | **首批扩展控件**：图标按钮（左/右/上）、状态图片按钮（每态一图 / 五态横排 + 九宫格） |
+| v0.4 | **继续补控件**（都作为扩展实现，不改内核）：ExDUIR 的渐变按钮 / CheckButton / RadioButton / Switch / NavButton / ListButton；多帧动画按钮；Tooltip |
 | v0.5 | **声明式层**：JSON 结构 + CSS 式样式（选择器 / 变量 / 状态伪类）+ 热重载。值模型参考 `krnln::json`（variant + 数组/对象 + 路径），但自研实现以保持零依赖（除非确认其 license 允许 vendor） |
 | v0.5 | 主题即变量表：换一份变量文件就换肤；`alg_button_theme` 这类 C 结构体逐步改为文本描述 |
 | v0.6 | ExDUIR 兼容层 `exdui_compat.h`（常用调用映射；不模拟索引式属性语义） |

@@ -14,6 +14,7 @@
 #include "core/text.h"
 #include "core/types.h"
 
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -23,6 +24,15 @@ namespace alg {
 struct TextRun {
     const TextStore* text  = nullptr;
     const TextStyle* style = nullptr;
+};
+
+// ---------------------------------------------------------------------------
+//  图像资源：后端无关的图像句柄（内部实现是 D2D 位图 / cairo surface）
+// ---------------------------------------------------------------------------
+class Image {
+public:
+    virtual ~Image() = default;
+    virtual SizeF size() const noexcept = 0;
 };
 
 /// 绘制画布：所有坐标是**像素**（v0.1 不做逻辑坐标系缩放），左上角为原点。
@@ -53,6 +63,12 @@ public:
 
     virtual SizeF measure_text(const TextRun& run, float max_width) = 0;
     virtual void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) = 0;
+
+    /// 图像绘制：dst 是目标矩形（自动缩放），opacity 0..255
+    virtual void  draw_image(const Image& image, const RectF& dst, uint8_t opacity) = 0;
+    /// 图像局部绘制（九宫格拉伸就是在核外层用这个拼 9 次，后端不必各写一遍）
+    virtual void  draw_image_rect(const Image& image, const RectF& dst, const RectF& src,
+                                  uint8_t opacity) = 0;
 };
 
 /// 绘制目标：窗口表面（交换链）或离屏表面（位图）
@@ -120,6 +136,11 @@ public:
     virtual Surface* create_window_surface(void* native_window, int w, int h) = 0;
     virtual Surface* create_offscreen_surface(int w, int h) = 0;
     virtual void     destroy_surface(Surface* s) = 0;
+
+    /// 图像解码（UTF-8 路径 / 内存字节）。失败返回 nullptr 并填 err
+    virtual Image* load_image_from_file(const std::string& utf8_path, std::string& err) = 0;
+    virtual Image* load_image_from_memory(const void* data, size_t size, std::string& err) = 0;
+    virtual void   destroy_image(Image* image) = 0;
 
     virtual Capabilities capabilities() const = 0;
 };

@@ -10,7 +10,9 @@
 //  自检跑： algui_demo.exe --selftest → 注入鼠标/按键/帧，离屏渲染 PNG，退出码 0 = 通过
 // ============================================================================
 #include <algui/algui.h>
-#include <algui/algui.hpp>      // C++ 链式封装（纯 header，可只用 C ABI 而不用它）
+#include <algui/algui.hpp>          // C++ 链式封装（纯 header，可只用 C ABI 而不用它）
+#include <algui/algui_extras.h>     // 扩展控件（图标按钮 / 状态图片按钮），同样只用公共 ABI
+#include <algui/algui_extras.hpp>   // 扩展控件的 C++ 链式封装（可选，header-only）
 
 #include <chrono>
 #include <cmath>
@@ -109,6 +111,23 @@ void ALG_CALL on_click(alg_widget* widget, void* /*user*/) {
 alg_widget* add_button(alg_widget* root, float x, float y, float w, float h, const char* text) {
     const alg_rect rect{x, y, w, h};
     return alg_button_create(root, &rect, text);
+}
+
+/// 取素材：允许从工程根目录或 build 目录里运行（两种常见 cwd），并把实际生效的路径打出来。
+/// 找不到就返回 nullptr 并让自检失败 —— 素材缺失必须显形，不能悄悄跳过。
+alg_image* load_asset(alg_engine* engine, const char* relative_path) {
+    const char* prefixes[] = {"", "../", "../../"};
+    for (const char* prefix : prefixes) {
+        char path[512];
+        std::snprintf(path, sizeof(path), "%s%s", prefix, relative_path);
+        if (alg_image* image = alg_image_load(engine, path)) {
+            std::printf("[AlGUI] 素材: %s（%s）\n", path, relative_path);
+            return image;
+        }
+    }
+    std::printf("[AlGUI] 素材缺失: %s（%s）—— 先跑 python tools/dev/make_assets.py\n",
+                relative_path, alg_last_error(nullptr));
+    return nullptr;
 }
 
 // ===========================================================================
@@ -399,9 +418,9 @@ int main(int argc, char** argv) {
 
     alg_window_desc window_desc{};
     window_desc.struct_size = sizeof(window_desc);
-    window_desc.title_utf8 = "AlGUI v0.3 — 内置按钮 + 自定义控件（纯 C ABI 扩展）";
+    window_desc.title_utf8 = "AlGUI v0.4 — 内置按钮 + 扩展控件（图片/九宫格/五态图）";
     window_desc.width = 900;
-    window_desc.height = 470;
+    window_desc.height = 540;
 
     alg_window* window = alg_window_create(engine, &window_desc);
     if (window == nullptr) {
@@ -422,7 +441,7 @@ int main(int argc, char** argv) {
 
     const alg_rect title_rect{28.0f, 16.0f, 844.0f, 26.0f};
     alg_widget* title = alg_label_create(root, &title_rect,
-                                         "AlGUI v0.3 — 上排/下排是内置按钮；右下那个是【纯 C ABI 注册的自定义控件】");
+                                         "AlGUI v0.4 — 前两排是内置按钮，第三排是【扩展控件】（图片层：九宫格 / 五态图 / 图标）");
     alg_widget_set_font_size(title, 15.5f);
 
     const alg_rect emoji_rect{28.0f, 46.0f, 844.0f, 24.0f};
@@ -487,7 +506,69 @@ int main(int argc, char** argv) {
     }
     alg_widget_set_font_size(ripple, 15.0f);
 
-    const alg_rect status_rect{28.0f, 206.0f, 844.0f, 26.0f};
+    // ---- C) 扩展控件：图片层 + 图标/状态图按钮（依然只用公共 ABI）----
+    //  素材由 tools/dev/make_assets.py 生成，颜色刻意区分，便于按像素断言：
+    //    icon_gear.png   32x32 金色齿轮（带 alpha）
+    //    btn_skin.png    64x64 九宫格皮肤：角=红/橙/紫/青，边=绿(上下)/黄(左右)，中心=蓝
+    //    btn_states.png  240x20 五态横排（48x20 一格），五格颜色各不相同
+    alg_image* icon_gear  = load_asset(engine, "assets/icon_gear.png");
+    alg_image* btn_skin   = load_asset(engine, "assets/btn_skin.png");
+    alg_image* btn_states = load_asset(engine, "assets/btn_states.png");
+
+    const int extras_registered = algui_extras_register(engine);   // 注册图标按钮 / 状态图片按钮
+    std::printf("[AlGUI] 扩展控件类注册 %d 个（icon_button / image_button）\n", extras_registered);
+
+    const float ex_y = 204.0f;
+    const float ex_w = 180.0f;
+
+    // 扩展控件的创建：alg_widget_create_ex 收的是类名，与内置控件的 alg_button_create 同构
+    auto create_extra = [&](const char* class_name, float x, float w) -> alg_widget* {
+        const alg_rect rect{x, ex_y, w, bh};      // 具名局部量：&临时量在 C++ 里是病式
+        return extras_registered ? alg_widget_create_ex(root, class_name, &rect) : nullptr;
+    };
+
+    // 图标按钮：图标在左，文本在右
+    alg_widget* ex_icon = create_extra(ALGUI_CLASS_ICON_BUTTON, 28.0f, ex_w);
+    alg_widget_set_text(ex_icon, "图标按钮");
+    // 显式设颜色：既演示 setter，也让像素断言不跟内置按钮的默认色撞车
+    algui_icon_button_set_icon(ex_icon, icon_gear);
+    algui_icon_button_set_icon_size(ex_icon, 20.0f);
+    algui_icon_button_set_gap(ex_icon, 8.0f);
+    algui_icon_button_set_bg(ex_icon, ALG_STATE_NORMAL, alg_color{96, 82, 156, 255});
+    algui_icon_button_set_bg(ex_icon, ALG_STATE_HOVER, alg_color{126, 108, 200, 255});
+
+    // 图标按钮：图标在上（上排图标、下排文本）
+    alg_widget* ex_icon_top = create_extra(ALGUI_CLASS_ICON_BUTTON, 224.0f, 84.0f);
+    alg_widget_set_text(ex_icon_top, "上");
+    alg_widget_set_font_size(ex_icon_top, 13.0f);
+    algui_icon_button_set_icon(ex_icon_top, icon_gear);
+    algui_icon_button_set_icon_align(ex_icon_top, ALGUI_ICON_TOP);
+    algui_icon_button_set_icon_size(ex_icon_top, 14.0f);
+    algui_icon_button_set_gap(ex_icon_top, 2.0f);
+    algui_icon_button_set_radius(ex_icon_top, 14.0f);
+    algui_icon_button_set_bg(ex_icon_top, ALG_STATE_NORMAL, alg_color{70, 74, 86, 255});
+
+    // 状态图片按钮：九宫格拉伸（角不缩放、边单向、中心双向）
+    // 这一个实例改用 C++ 链式封装创建，跟上面的 C ABI 写法混用，证明两套入口是同一批句柄
+    algui::ImageButton w_nine = algui::image_button(ui, alg_rect{324.0f, ex_y, ex_w, bh}, "九宫格皮肤")
+        .image(ALG_STATE_NORMAL, btn_skin)
+        .nine_margins(16.0f);
+    alg_widget* ex_nine = w_nine.handle();
+    if (!extras_registered) ex_nine = nullptr;
+
+    // 状态图片按钮：一张横排五态图，按控件状态自动取对应格
+    alg_widget* ex_states = create_extra(ALGUI_CLASS_IMAGE_BUTTON, 520.0f, ex_w);
+    algui_image_button_set_image(ex_states, ALG_STATE_NORMAL, btn_states);
+    algui_image_button_set_states_in_row(ex_states, 5);
+    alg_widget_set_text(ex_states, "五态图");
+
+    // 同类的另一个实例 —— 演示"悬停态取第 2 格"（自检里会把鼠标移上去）
+    alg_widget* ex_states_hover = create_extra(ALGUI_CLASS_IMAGE_BUTTON, 716.0f, 156.0f);
+    algui_image_button_set_image(ex_states_hover, ALG_STATE_NORMAL, btn_states);
+    algui_image_button_set_states_in_row(ex_states_hover, 5);
+    alg_widget_set_text(ex_states_hover, "悬停看这格");
+
+    const alg_rect status_rect{28.0f, 266.0f, 844.0f, 26.0f};
     g_status = alg_label_create(root, &status_rect, "尚未交互");
     alg_widget_set_text_color(g_status, alg_color{150, 214, 170, 255});
 
@@ -498,18 +579,20 @@ int main(int argc, char** argv) {
                   (info.flags & ALG_CAP_COLOR_EMOJI) ? "彩色emoji " : "",
                   (info.flags & ALG_CAP_TIMERS) ? "帧调度 " : "",
                   (info.flags & ALG_CAP_DPI_AWARE) ? "DPI感知" : "");
-    const alg_rect backend_rect{28.0f, 234.0f, 844.0f, 24.0f};
+    const alg_rect backend_rect{28.0f, 294.0f, 844.0f, 24.0f};
     g_backend_label = alg_label_create(root, &backend_rect, g_backend_buffer);
     alg_widget_set_font_size(g_backend_label, 13.0f);
     alg_widget_set_text_color(g_backend_label, alg_color{140, 190, 230, 255});
 
-    const alg_rect hint_rect{28.0f, 268.0f, 844.0f, 170.0f};
+    const alg_rect hint_rect{28.0f, 328.0f, 844.0f, 200.0f};
     alg_widget* hint = alg_label_create(root, &hint_rect,
-        "自定义控件只用了这些公共 ABI：alg_widget_class_register / alg_widget_create_ex / alg_widget_user_data /\n"
-        "alg_widget_request_frame / alg_canvas_*（填充·圆角·渐变·椭圆·裁剪栈·文本）/ alg_easing_* —— 内核一行未改。\n"
-        "对照 易语言 版 Md按钮2_Ex：点击点取自 PointerDown 的局部坐标；动画由 request_frame 帧调度驱动\n"
-        "（Win32 用 SetTimer、X11 用 select 超时）；那边预渲染 PNG 圆，这里直接矢量画椭圆。\n"
-        "事件、宏、配置也都归一到平台无关层：core 不认识 WM_* / XEvent，平台差异通过 alg_backend_info 在运行期查询。");
+        "第三行全是扩展控件：图标按钮、九宫格皮肤按钮、五态图按钮 —— 全部只用公共 C ABI 实现，内核一行未改。\n"
+        "图像层（alg_image_load / draw_image_rect / draw_image_nine）建在 ABI 层：后端只负责解码与贴图，\n"
+        "九宫格由内核外拼 9 次 draw_image_rect，所以换后端不必各写一遍。\n"
+        "九宫格皮肤素材四角红/橙/紫/青、上下边绿、左右边黄、中心蓝，就是给像素断言用的：\n"
+        "角必须 1:1 不被拉扁，边只单向拉伸，中心双向拉伸。五态图素材是 5 格横排，按控件状态取格。\n"
+        "Windows 用 WIC 解码（PNG/JPEG/BMP/GIF），Linux 用 cairo 自带解码（仅 PNG）——\n"
+        "差异通过 alg_engine_backend_info 的 ALG_CAP_PNG / ALG_CAP_JPEG 在运行期查询，不散 #ifdef。");
     alg_widget_set_font_size(hint, 13.0f);
     alg_widget_set_text_wrap(hint, 1);
     alg_widget_set_text_color(hint, alg_color{128, 134, 148, 255});
@@ -544,10 +627,18 @@ int main(int argc, char** argv) {
         const int ripple_progress_ok = ripple_state != nullptr && ripple_state->active &&
                                        ripple_state->progress > 0.1f;
 
+        // 4) 状态图片按钮：悬停应当自动切到"第 2 格"，验证 五态图 + 状态裁决 联动
+        alg_window_inject_mouse(window, 0, 740.0f, ex_y + bh * 0.5f);
+        const int hover_state = ex_states_hover ? alg_widget_get_state(ex_states_hover) : -1;
+
+        // 5) 扩展控件的 setter 也做类型校验：把内置按钮句柄传给它必须被静默拒绝（不崩、不改错内存）
+        algui_icon_button_set_icon(b_normal, icon_gear);
+        algui_image_button_set_states_in_row(b_normal, 5);
+
         const char* output = "algui_selftest.png";
 
-        // 4) 句柄表专项验证：失效句柄 / 类型错用 / 槽位复用 都应被确定性拒绝
-        const alg_rect temp_rect{28.0f, 444.0f, 200.0f, 18.0f};
+        // 6) 句柄表专项验证：失效句柄 / 类型错用 / 槽位复用 都应被确定性拒绝
+        const alg_rect temp_rect{28.0f, 512.0f, 200.0f, 18.0f};
         alg_widget* doomed = alg_label_create(root, &temp_rect, "临时控件");
         alg_widget_destroy(doomed);
         const int kind_after_destroy = alg_widget_kind_of(doomed);
@@ -585,6 +676,15 @@ int main(int argc, char** argv) {
                     {706, 100, alg_color{46, 134, 96, 255}, "内置选中背景"},
                     {880, 460, alg_color{32, 33, 36, 255},  "窗口背景"},
                     {780, 182, alg_color{56, 62, 74, 255},  "自定义控件底色"},
+                    // --- 图片层：九宫格三个区域（角 / 边 / 中心）+ 五态取格 ---
+                    {330, 210, alg_color{220, 70, 70, 255},  "九宫格·左上角(红,不缩放)"},
+                    {332, 226, alg_color{230, 220, 80, 255}, "九宫格·左边(黄,单向)"},
+                    {350, 226, alg_color{60, 110, 200, 255}, "九宫格·中心(蓝,双向)"},
+                    {540, 226, alg_color{62, 102, 168, 255}, "五态图·正常格"},
+                    {740, 226, alg_color{80, 124, 198, 255}, "五态图·悬停格"},
+                    // --- 图标按钮 ---
+                    {40, 226, alg_color{96, 82, 156, 255},   "图标按钮底色(setter 设的)"},
+                    {236, 214, alg_color{70, 74, 86, 255},   "图标按钮(上排,大圆角)"},
                 };
                 std::printf("[AlGUI] 窗口自检: 客户区 %dx%d\n", cap.width, cap.height);
 
@@ -621,13 +721,22 @@ int main(int argc, char** argv) {
         std::printf("[AlGUI] 自定义控件: 注册=%d, 实例=%s, 涟漪进行中=%s (progress=%.2f)\n",
                     registered, ripple ? "是" : "否", ripple_progress_ok ? "是" : "否",
                     ripple_state ? ripple_state->progress : 0.0f);
+        std::printf("[AlGUI] 扩展控件: 注册=%d, 图标按钮=%s, 九宫格按钮=%s, 五态图按钮=%s, 悬停态=%d(%s)\n",
+                    extras_registered,
+                    ex_icon ? "是" : "否",
+                    ex_nine ? "是" : "否",
+                    ex_states ? "是" : "否",
+                    hover_state, hover_state == ALG_STATE_HOVER ? "第2格" : "未切换 ✘");
+        const bool extras_ok = extras_registered == 2 && ex_icon != nullptr && ex_nine != nullptr &&
+                               ex_states != nullptr && icon_gear != nullptr && btn_skin != nullptr &&
+                               btn_states != nullptr && hover_state == ALG_STATE_HOVER;
         std::printf("[AlGUI] 句柄表: 销毁后 kind=%d, 槽位复用后旧句柄 kind=%d, 窗口句柄当控件用 kind=%d → %s\n",
                     kind_after_destroy, kind_of_stale_after_reuse, kind_of_window_handle,
                     (stale_rejected && type_rejected) ? "全部被拒绝 ✔" : "拒绝逻辑异常 ✘");
         std::printf("[AlGUI] 离屏渲染%s -> %s\n", ok ? "成功" : "失败", output);
 
         const bool tab_ok = (before_tab != after_tab) && (after_shift_tab == before_tab);
-        if (!ok || g_builtin_clicks < 1 || !tab_ok || !ripple_progress_ok ||
+        if (!ok || g_builtin_clicks < 1 || !tab_ok || !ripple_progress_ok || !extras_ok ||
             !stale_rejected || !type_rejected || window_failed) {
             exit_code = 2;
         }

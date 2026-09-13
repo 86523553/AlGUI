@@ -11,6 +11,7 @@
 
 #include "core/easing.h"
 #include "core/engine.h"
+#include "core/image.h"
 #include "core/widget.h"
 #include "core/widget_class.h"
 #include "core/window.h"
@@ -128,6 +129,19 @@ int custom_proc_thunk(alg::Widget& self, const alg::WidgetEventInfo& info, void*
 
 alg::Canvas* as_canvas(alg_canvas* canvas) noexcept {
     return canvas == nullptr ? nullptr : reinterpret_cast<alg::Canvas*>(canvas);
+}
+
+alg::ImageResource* as_image(alg_image* image) {
+    if (image == nullptr) return nullptr;
+    auto* resource = reinterpret_cast<alg::ImageResource*>(
+        alg::image_handles().get(reinterpret_cast<alg::Handle>(image), alg::HandleTag::Image));
+    if (resource == nullptr) set_global_error("image 句柄无效（已销毁或类型不符）");
+    return resource;
+}
+
+alg_image* image_handle(alg::ImageResource* image) noexcept {
+    return reinterpret_cast<alg_image*>(image != nullptr ? image->handle()
+                                                         : alg::kInvalidHandle);
 }
 
 } // namespace
@@ -568,6 +582,13 @@ alg_widget* ALG_CALL alg_widget_create_ex(alg_widget* parent, const char* class_
     return widget_handle(created);
 }
 
+int32_t ALG_CALL alg_widget_get_state(const alg_widget* widget) {
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    if (w == nullptr) return ALG_STATE_NORMAL;
+    return static_cast<int32_t>(w->visual_state());
+}
+
 void* ALG_CALL alg_widget_user_data(alg_widget* widget) {
     alg::Widget* w = as_widget(widget);
     if (w == nullptr) return nullptr;
@@ -598,6 +619,105 @@ void ALG_CALL alg_widget_invalidate(alg_widget* widget) {
     if (alg::Widget* w = as_widget(widget)) w->invalidate();
 }
 
+// ===========================================================================
+//  图像资源与绘制
+// ===========================================================================
+
+alg_image* ALG_CALL alg_image_load(alg_engine* engine, const char* path_utf8) {
+    alg::Engine* e = as_engine(engine);
+    if (e == nullptr || path_utf8 == nullptr) {
+        set_global_error("alg_image_load: engine 或路径无效");
+        return nullptr;
+    }
+    return image_handle(e->load_image_file(path_utf8));
+}
+
+alg_image* ALG_CALL alg_image_load_memory(alg_engine* engine, const void* data, size_t size) {
+    alg::Engine* e = as_engine(engine);
+    if (e == nullptr) {
+        set_global_error("alg_image_load_memory: engine 无效");
+        return nullptr;
+    }
+    return image_handle(e->load_image_memory(data, size));
+}
+
+void ALG_CALL alg_image_destroy(alg_image* image) {
+    alg::ImageResource* res = as_image(image);
+    if (res == nullptr) return;
+    res->owner_engine().destroy_image(res);
+}
+
+alg_size ALG_CALL alg_image_size(alg_image* image) {
+    const alg::ImageResource* res = as_image(image);
+    if (res == nullptr) return alg_size{0.0f, 0.0f};
+    const alg::SizeF size = res->size();
+    return alg_size{size.w, size.h};
+}
+
+alg_engine* ALG_CALL alg_widget_engine(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    return w == nullptr ? nullptr : engine_handle(&w->engine());
+}
+
+void ALG_CALL alg_canvas_draw_image(alg_canvas* canvas, alg_image* image, const alg_rect* dst,
+                                   uint8_t opacity) {
+    alg::Canvas* c = as_canvas(canvas);
+    alg::ImageResource* res = as_image(image);
+    if (c == nullptr || res == nullptr || dst == nullptr) return;
+    c->draw_image(*res->backend_image(), to_rect(*dst), opacity);
+}
+
+void ALG_CALL alg_canvas_draw_image_rect(alg_canvas* canvas, alg_image* image, const alg_rect* dst,
+                                        const alg_rect* src, uint8_t opacity) {
+    alg::Canvas* c = as_canvas(canvas);
+    alg::ImageResource* res = as_image(image);
+    if (c == nullptr || res == nullptr || dst == nullptr || src == nullptr) return;
+    c->draw_image_rect(*res->backend_image(), to_rect(*dst), to_rect(*src), opacity);
+}
+
+/// 九宫格：把源图按 margin 切成 9 块，四角 1:1、四边单向拉伸、中心双向拉伸。
+/// 放在核外层实现 —— 后端只需要会"画一块图"，不必各自实现九宫格。
+void ALG_CALL alg_canvas_draw_image_nine(alg_canvas* canvas, alg_image* image, const alg_rect* dst,
+                                        const alg_rect* src, float margin_left, float margin_top,
+                                        float margin_right, float margin_bottom, uint8_t opacity) {
+    alg::Canvas* c = as_canvas(canvas);
+    alg::ImageResource* res = as_image(image);
+    if (c == nullptr || res == nullptr || dst == nullptr) return;
+
+    const alg::Image* backend_image = res->backend_image();
+    // 源矩形：默认整张图；给了 src 就只在那一格里切九宫格（精灵图/状态图用）
+    const alg::RectF base = src != nullptr ? to_rect(*src)
+                                           : alg::RectF{0.0f, 0.0f, backend_image->size().w,
+                                                        backend_image->size().h};
+    if (empty(base) || dst->w <= 0.0f || dst->h <= 0.0f) return;
+
+    auto clamp_margin = [](float value, float limit) {
+        if (value < 0.0f) return 0.0f;
+        return value > limit ? limit : value;
+    };
+    const float ml = clamp_margin(margin_left, base.w - 1.0f);
+    const float mt = clamp_margin(margin_top, base.h - 1.0f);
+    const float mr = clamp_margin(margin_right, base.w - ml - 1.0f);
+    const float mb = clamp_margin(margin_bottom, base.h - mt - 1.0f);
+
+    // 源/目标在 x、y 方向各切两刀 → 各 4 条边界
+    const float sx[4] = {base.x, base.x + ml, base.x + base.w - mr, base.x + base.w};
+    const float dx[4] = {dst->x, dst->x + ml, dst->x + dst->w - mr, dst->x + dst->w};
+    const float sy[4] = {base.y, base.y + mt, base.y + base.h - mb, base.y + base.h};
+    const float dy[4] = {dst->y, dst->y + mt, dst->y + dst->h - mb, dst->y + dst->h};
+
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            const alg::RectF src_rect{sx[col], sy[row], sx[col + 1] - sx[col],
+                                      sy[row + 1] - sy[row]};
+            const alg::RectF dst_rect{dx[col], dy[row], dx[col + 1] - dx[col],
+                                      dy[row + 1] - dy[row]};
+            if (empty(src_rect) || empty(dst_rect)) continue;
+            c->draw_image_rect(*backend_image, dst_rect, src_rect, opacity);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- 缓动 ----
 float ALG_CALL alg_easing_linear(float t)       { return alg::easing::linear(t); }
 float ALG_CALL alg_easing_in_cubic(float t)     { return alg::easing::in_cubic(t); }
@@ -624,7 +744,9 @@ int32_t ALG_CALL alg_engine_backend_info(const alg_engine* engine, alg_backend_i
     out_info->flags = (caps.gpu_accelerated ? ALG_CAP_GPU : 0u) |
                       (caps.color_emoji ? ALG_CAP_COLOR_EMOJI : 0u) |
                       (caps.frame_scheduling ? ALG_CAP_TIMERS : 0u) |
-                      (caps.dpi_awareness ? ALG_CAP_DPI_AWARE : 0u);
+                      (caps.dpi_awareness ? ALG_CAP_DPI_AWARE : 0u) |
+                      (caps.image_png ? ALG_CAP_PNG : 0u) |
+                      (caps.image_jpeg ? ALG_CAP_JPEG : 0u);
     return 1;
 }
 

@@ -70,4 +70,9 @@ HandleTable& widget_handles() {
     return table;
 }
 
+HandleTable& image_handles() {
+    static HandleTable table;
+    return table;
+}
+
 } // namespace alg

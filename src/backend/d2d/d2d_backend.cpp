@@ -89,6 +89,23 @@ D2D1_RECT_F to_d2d(const RectF& r) noexcept {
 class D2DBackend;
 
 // ---------------------------------------------------------------------------
+//  图像：包一层 D2D 位图（解码走 WIC，像素格式统一转成 32bppPBGRA）
+// ---------------------------------------------------------------------------
+class D2DImage final : public Image {
+public:
+    D2DImage(ComPtr<ID2D1Bitmap1> bitmap, SizeF size)
+        : bitmap_(std::move(bitmap)), size_(size) {}
+    ~D2DImage() override = default;
+
+    SizeF size() const noexcept override { return size_; }
+    ID2D1Bitmap1* bitmap() const noexcept { return bitmap_.Get(); }
+
+private:
+    ComPtr<ID2D1Bitmap1> bitmap_;
+    SizeF                size_{};
+};
+
+// ---------------------------------------------------------------------------
 //  表面：同时实现 Surface（生命周期）与 Canvas（绘制），窗口/离屏共用
 // ---------------------------------------------------------------------------
 class D2DSurface final : public Surface, public Canvas {
@@ -124,6 +141,9 @@ public:
     void  pop_clip() override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
+    void  draw_image(const Image& image, const RectF& dst, uint8_t opacity) override;
+    void  draw_image_rect(const Image& image, const RectF& dst, const RectF& src,
+                          uint8_t opacity) override;
 
 private:
     bool create_target_texture();          ///< 窗口与离屏共用的渲染目标
@@ -165,6 +185,9 @@ public:
     Surface* create_window_surface(void* native_window, int w, int h) override;
     Surface* create_offscreen_surface(int w, int h) override;
     void     destroy_surface(Surface* s) override;
+    Image*   load_image_from_file(const std::string& utf8_path, std::string& err) override;
+    Image*   load_image_from_memory(const void* data, size_t size, std::string& err) override;
+    void     destroy_image(Image* image) override;
     Capabilities capabilities() const override;
 
     ID2D1Device*        device() const noexcept { return d2d_device_.Get(); }
@@ -179,11 +202,14 @@ public:
     IDWriteTextLayout* text_layout(const TextRun& run, float max_width);
 
 private:
+    Image* wrap_wic_source(IWICBitmapSource* source, std::string& err);
+
     ComPtr<ID3D11Device>        d3d_device_;
     ComPtr<ID3D11DeviceContext> d3d_context_;
     ComPtr<IDXGIFactory2>       dxgi_factory_;
     ComPtr<ID2D1Factory1>       d2d_factory_;
     ComPtr<ID2D1Device>         d2d_device_;
+    ComPtr<ID2D1DeviceContext>  loader_ctx_;    ///< 解码用上下文（图像创建需要一个）
     ComPtr<IDWriteFactory>      dwrite_;
     ComPtr<IWICImagingFactory>  wic_;
 
@@ -245,10 +271,16 @@ bool D2DBackend::init(std::string& err) {
                                reinterpret_cast<IUnknown**>(dwrite_.GetAddressOf()));
     if (FAILED(hr)) { err = "DWriteCreateFactory 失败"; return false; }
 
-    // --- WIC（离屏位图与 PNG 编码） ---
+    // --- WIC（离屏位图、PNG 编码、图像解码） ---
     hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                             IID_PPV_ARGS(&wic_));
     if (FAILED(hr)) { err = "WIC 工厂创建失败"; return false; }
+
+    // 解码上下文：图像位图必须由某个 device context 创建
+    if (FAILED(d2d_device_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &loader_ctx_))) {
+        err = "解码用 D2D 上下文创建失败";
+        return false;
+    }
 
     return true;
 }
@@ -256,6 +288,7 @@ bool D2DBackend::init(std::string& err) {
 void D2DBackend::shutdown() {
     layouts_.clear();
     formats_.clear();
+    loader_ctx_.Reset();
     wic_.Reset();
     dwrite_.Reset();
     d2d_device_.Reset();
@@ -279,8 +312,97 @@ void D2DBackend::destroy_surface(Surface* s) {
 
 Capabilities D2DBackend::capabilities() const {
     // D2D1.1 + DirectWrite：GPU 加速、能合成彩色字体（COLR/CPAL）
+    // WIC 负责解码：PNG / JPEG / BMP / GIF / TIFF / ICO 都能开
     return Capabilities{"direct2d-1.1 + directwrite", /*gpu*/ true, /*color_emoji*/ true,
-                        /*frame_scheduling*/ false, /*dpi_awareness*/ true};
+                        /*frame_scheduling*/ false, /*dpi_awareness*/ true,
+                        /*image_png*/ true, /*image_jpeg*/ true};
+}
+
+// ---------------------------------------------------------------- 图像 ----
+Image* D2DBackend::wrap_wic_source(IWICBitmapSource* source, std::string& err) {
+    if (loader_ctx_ == nullptr || wic_ == nullptr) {
+        err = "解码上下文未初始化";
+        return nullptr;
+    }
+    // 统一转成 32bpp 预乘 BGRA：与 D2D 目标的像素格式一致，省一次绘制期转换
+    ComPtr<IWICFormatConverter> converter;
+    if (FAILED(wic_->CreateFormatConverter(&converter))) {
+        err = "创建格式转换器失败";
+        return nullptr;
+    }
+    if (FAILED(converter->Initialize(source, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+                                     nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+        err = "像素格式转换失败";
+        return nullptr;
+    }
+
+    UINT width = 0;
+    UINT height = 0;
+    converter->GetSize(&width, &height);
+
+    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+        D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    ComPtr<ID2D1Bitmap1> bitmap;
+    if (FAILED(loader_ctx_->CreateBitmapFromWicBitmap(converter.Get(), &props, &bitmap))) {
+        err = "创建 D2D 位图失败";
+        return nullptr;
+    }
+    return new D2DImage(std::move(bitmap),
+                        SizeF{static_cast<float>(width), static_cast<float>(height)});
+}
+
+Image* D2DBackend::load_image_from_file(const std::string& utf8_path, std::string& err) {
+    const std::wstring path = widen_utf8(utf8_path);
+    if (path.empty()) {
+        err = "路径为空";
+        return nullptr;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(wic_->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                               WICDecodeMetadataCacheOnLoad, &decoder))) {
+        err = "打不开文件或格式不支持";
+        return nullptr;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) {
+        err = "读取首帧失败";
+        return nullptr;
+    }
+    return wrap_wic_source(frame.Get(), err);
+}
+
+Image* D2DBackend::load_image_from_memory(const void* data, size_t size, std::string& err) {
+    if (wic_ == nullptr || data == nullptr || size == 0) {
+        err = "参数无效";
+        return nullptr;
+    }
+    ComPtr<IWICStream> stream;
+    if (FAILED(wic_->CreateStream(&stream))) {
+        err = "创建流失败";
+        return nullptr;
+    }
+    if (FAILED(stream->InitializeFromMemory(const_cast<BYTE*>(static_cast<const BYTE*>(data)),
+                                            static_cast<DWORD>(size)))) {
+        err = "初始化内存流失败（大小超过 4GB？）";
+        return nullptr;
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    if (FAILED(wic_->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad,
+                                             &decoder))) {
+        err = "解码失败或格式不支持";
+        return nullptr;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    if (FAILED(decoder->GetFrame(0, &frame))) {
+        err = "读取首帧失败";
+        return nullptr;
+    }
+    return wrap_wic_source(frame.Get(), err);
+}
+
+void D2DBackend::destroy_image(Image* image) {
+    delete image;                     // Image 有虚析构，D2DImage 的 ComPtr 会释放位图
 }
 
 IDWriteTextFormat* D2DBackend::text_format(const TextStyle& style) {
@@ -748,6 +870,26 @@ void D2DSurface::draw_text(const TextRun& run, const RectF& rect, Color c, HAlig
     // ENABLE_COLOR_FONT：让 D2D1.1 合成 COLR/CPAL 彩色字体 —— 彩色 emoji 的关键
     const D2D1_POINT_2F origin{x, y};
     ctx_->DrawTextLayout(origin, layout, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+}
+
+void D2DSurface::draw_image(const Image& image, const RectF& dst, uint8_t opacity) {
+    const SizeF size = image.size();
+    draw_image_rect(image, dst, RectF{0.0f, 0.0f, size.w, size.h}, opacity);
+}
+
+void D2DSurface::draw_image_rect(const Image& image, const RectF& dst, const RectF& src,
+                                 uint8_t opacity) {
+    if (ctx_ == nullptr) return;
+    // dynamic_cast 而非 static_cast：万一跨后端传了图像（比如 cairo 的图给 D2D 画），
+    // 这里会得到 nullptr 而不是崩掉
+    const auto* d2d_image = dynamic_cast<const D2DImage*>(&image);
+    if (d2d_image == nullptr || d2d_image->bitmap() == nullptr) return;
+    if (empty(dst) || empty(src)) return;
+
+    const D2D1_RECT_F dst_rect = to_d2d(dst);
+    const D2D1_RECT_F src_rect = to_d2d(src);
+    ctx_->DrawBitmap(d2d_image->bitmap(), &dst_rect, static_cast<float>(opacity) / 255.0f,
+                     D2D1_INTERPOLATION_MODE_LINEAR, &src_rect);
 }
 
 // ===========================================================================

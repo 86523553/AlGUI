@@ -9,6 +9,7 @@ out/
 *.sdf
 *.opendb
 .vs/
+__pycache__/
 *.obj
 *.lib
 *.exp
@@ -18,5 +19,8 @@ out/
 *.dll
 *.png
 *.bmp
+# 演示素材是 tools/dev/make_assets.py 的产物；脚本入库，产物也入库一份，
+# 这样别人拿到仓库直接能跑 --selftest，不必先装 Python 生成素材
+!assets/
+!assets/**/*.png
 !docs/**/*.png
-*.bmp

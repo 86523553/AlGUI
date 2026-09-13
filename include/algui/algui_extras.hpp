@@ -1,0 +1,130 @@
+// ============================================================================
+//  AlGUI 扩展控件的 C++ 链式封装（header-only，可选）
+//
+//  与 algui.hpp 同样的约定：只是对 C ABI 的薄包装，不引入虚表、不影响 ABI 契约。
+//  扩展控件本身不是内核的一部分（见 extras/algui_extras.cpp），所以封装也单独放一个
+//  头文件，不用扩展的人不必看到它们。
+//
+//      algui::Extras extras(engine);            // 自动 algui_extras_register
+//      algui::Ui ui(root);
+//      ui_extras.icon_button(ui, r, "图标").icon(img).icon_size(20).bg(ALG_STATE_NORMAL, purple);
+//      ui_extras.image_button(ui, r, "五态").states_image(strip, 5);
+//
+//  也可以直接 algui_extras.h 那套 C 函数跟 algui.hpp 混着用，两边是同一批句柄。
+// ============================================================================
+#pragma once
+
+#include <algui/algui.h>
+#include <algui/algui.hpp>
+#include <algui/algui_extras.h>
+
+namespace algui {
+
+// ---------------------------------------------------------------------------
+//  图标按钮
+// ---------------------------------------------------------------------------
+class IconButton : public WidgetApi<IconButton> {
+public:
+    IconButton() = default;
+    explicit IconButton(alg_widget* handle) : WidgetApi<IconButton>(handle) {}
+
+    // 下面按状态设色的 bg/fg 会遮住基类"单色 bg/fg"的版本，这里把基类版本重新引进来，
+    // 否则 IconButton 上 .bg(color) 会静默编不过（C++ 的名字隐藏规则）
+    using WidgetApi<IconButton>::bg;
+    using WidgetApi<IconButton>::fg;
+
+    IconButton& icon(alg_image* image) { algui_icon_button_set_icon(handle_, image); return *this; }
+    IconButton& icon_align(int32_t align) { algui_icon_button_set_icon_align(handle_, align); return *this; }
+    IconButton& icon_size(float side) { algui_icon_button_set_icon_size(handle_, side); return *this; }
+    IconButton& gap(float g) { algui_icon_button_set_gap(handle_, g); return *this; }
+    IconButton& radius(float r) { algui_icon_button_set_radius(handle_, r); return *this; }
+    IconButton& padding(float x) { algui_icon_button_set_padding(handle_, x); return *this; }
+    IconButton& bg(alg_widget_state state, alg_color c) {
+        algui_icon_button_set_bg(handle_, static_cast<int32_t>(state), c);
+        return *this;
+    }
+    IconButton& fg(alg_widget_state state, alg_color c) {
+        algui_icon_button_set_fg(handle_, static_cast<int32_t>(state), c);
+        return *this;
+    }
+    int activations() const { return algui_icon_button_activations(handle_); }
+
+    /// 一次配好五态底色（比逐态调用短，也顺手把"状态顺序"这件事说清楚）
+    IconButton& palette(alg_color normal, alg_color hover, alg_color pressed,
+                        alg_color checked, alg_color disabled) {
+        algui_icon_button_set_bg(handle_, ALG_STATE_NORMAL, normal);
+        algui_icon_button_set_bg(handle_, ALG_STATE_HOVER, hover);
+        algui_icon_button_set_bg(handle_, ALG_STATE_PRESSED, pressed);
+        algui_icon_button_set_bg(handle_, ALG_STATE_CHECKED, checked);
+        algui_icon_button_set_bg(handle_, ALG_STATE_DISABLED, disabled);
+        return *this;
+    }
+};
+
+// ---------------------------------------------------------------------------
+//  状态图片按钮（对应 XCGUI 的五态图 + bStretch）
+// ---------------------------------------------------------------------------
+class ImageButton : public WidgetApi<ImageButton> {
+public:
+    ImageButton() = default;
+    explicit ImageButton(alg_widget* handle) : WidgetApi<ImageButton>(handle) {}
+
+    ImageButton& image(alg_widget_state state, alg_image* img) {
+        algui_image_button_set_image(handle_, static_cast<int32_t>(state), img);
+        return *this;
+    }
+    /// 一张横排精灵图，每格一个状态
+    ImageButton& states_image(alg_image* strip, int32_t count) {
+        algui_image_button_set_image(handle_, ALG_STATE_NORMAL, strip);
+        algui_image_button_set_states_in_row(handle_, count);
+        return *this;
+    }
+    ImageButton& nine_margins(float l, float t, float r, float b) {
+        algui_image_button_set_nine_margins(handle_, l, t, r, b);
+        return *this;
+    }
+    /// 四边同宽（最常见的情况）
+    ImageButton& nine_margins(float all) { return nine_margins(all, all, all, all); }
+    ImageButton& text_color(alg_color normal, alg_color disabled) {
+        algui_image_button_set_text_color(handle_, normal, disabled);
+        return *this;
+    }
+    int activations() const { return algui_image_button_activations(handle_); }
+};
+
+// ---------------------------------------------------------------------------
+//  注册入口：一个对象管住"注册过没注册过"
+// ---------------------------------------------------------------------------
+class Extras {
+public:
+    explicit Extras(alg_engine* engine) : registered_(algui_extras_register(engine)) {}
+    explicit Extras(const Engine& engine) : Extras(engine.handle()) {}
+
+    /// 扩展控件类的个数（algui_extras_register 全部注册成功时就是这个数）
+    static constexpr int kClassCount = 2;
+    bool ok() const noexcept { return registered_ == kClassCount; }
+    int  registered() const noexcept { return registered_; }
+
+private:
+    int registered_ = 0;
+};
+
+// ---------------------------------------------------------------------------
+//  Ui 的扩展：写成自由函数，避免为了扩展控件去改 algui.hpp 里的 Ui
+//  （内核/公共封装不该为了扩展而复编译 —— 这是同一套思路的延续）
+// ---------------------------------------------------------------------------
+inline IconButton icon_button(const Ui& ui, const alg_rect& r, const char* text_utf8 = "") {
+    alg_widget* w = alg_widget_create_ex(ui.handle(), ALGUI_CLASS_ICON_BUTTON, &r);
+    IconButton button(w);
+    if (text_utf8 != nullptr && text_utf8[0] != '\0') button.text(text_utf8);
+    return button;
+}
+
+inline ImageButton image_button(const Ui& ui, const alg_rect& r, const char* text_utf8 = "") {
+    alg_widget* w = alg_widget_create_ex(ui.handle(), ALGUI_CLASS_IMAGE_BUTTON, &r);
+    ImageButton button(w);
+    if (text_utf8 != nullptr && text_utf8[0] != '\0') button.text(text_utf8);
+    return button;
+}
+
+} // namespace algui

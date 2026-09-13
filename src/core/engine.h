@@ -9,6 +9,7 @@
 
 #include "core/event.h"
 #include "core/handles.h"
+#include "core/image.h"
 #include "core/types.h"
 #include "core/widget_class.h"
 
@@ -56,6 +57,12 @@ public:
     const WidgetClassDef* find_widget_class(const std::string& name) const;
     Widget* create_widget_of_class(const std::string& class_name, Widget* parent, const RectF& rect);
 
+    // ---- 图像资源（引擎持有；同路径只解码一次）----
+    ImageResource* load_image_file(const std::string& utf8_path);
+    ImageResource* load_image_memory(const void* data, size_t size);
+    ImageResource* find_image(Handle handle) const;
+    void           destroy_image(ImageResource* image);
+
     // ---- 后端能力（运行期数据，替代散落的 #ifdef）----
     Capabilities capabilities() const;
 
@@ -71,6 +78,8 @@ private:
     std::unique_ptr<Platform>      platform_;
     std::unique_ptr<RenderBackend> render_;
     std::vector<std::unique_ptr<Window>> windows_;
+    std::vector<std::unique_ptr<ImageResource>> images_;
+    std::unordered_map<std::string, ImageResource*> image_cache_;   ///< 路径 utf8 → 资源
     std::unordered_map<std::string, WidgetClassDef> widget_classes_;
     std::string             backend_label_{};
     Capabilities            capabilities_{};
