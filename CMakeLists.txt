@@ -90,6 +90,10 @@ if(ALGUI_BUILD_DEMO)
   target_link_libraries(algui_demo PRIVATE algui)
   # 各平台默认字体不同：Windows 用雅黑，Linux 用 Noto CJK
   target_compile_definitions(algui_demo PRIVATE ALGUI_DEMO_FONT_UTF8="${ALGUI_DEMO_FONT}")
+  # 素材目录的绝对路径也编进去（只给 demo 用）。理由：demo 从哪个 cwd 启动都该能找到 assets/ ——
+  # 之前从别的目录启动时素材静默缺失，图像按钮就画了个空白，排查代价远大于这一行。
+  target_compile_definitions(algui_demo PRIVATE
+    ALGUI_DEMO_ROOT_UTF8="${CMAKE_CURRENT_SOURCE_DIR}/")
 endif()
 
 # 编译期断言：公共头必须能被纯 C 编译器接受（规则 1 的自动 enforcement）

@@ -113,10 +113,15 @@ alg_widget* add_button(alg_widget* root, float x, float y, float w, float h, con
     return alg_button_create(root, &rect, text);
 }
 
-/// 取素材：允许从工程根目录或 build 目录里运行（两种常见 cwd），并把实际生效的路径打出来。
-/// 找不到就返回 nullptr 并让自检失败 —— 素材缺失必须显形，不能悄悄跳过。
+/// 取素材：cwd、上级目录、以及**编译期编进去的工程根目录**都试一遍，并打印实际生效的路径。
+/// 为什么要把工程根目录也编进去：demo 从别的目录启动时素材会静默找不到，
+/// 图像按钮就画成空白 —— 这种"看起来像渲染 bug"的假象排查代价太高（真踩过一次）。
+/// 找不到就返回 nullptr 并让自检失败，素材缺失必须显形，不能悄悄跳过。
 alg_image* load_asset(alg_engine* engine, const char* relative_path) {
-    const char* prefixes[] = {"", "../", "../../"};
+#ifndef ALGUI_DEMO_ROOT_UTF8
+#  define ALGUI_DEMO_ROOT_UTF8 ""
+#endif
+    const char* prefixes[] = {"", "../", "../../", ALGUI_DEMO_ROOT_UTF8};
     for (const char* prefix : prefixes) {
         char path[512];
         std::snprintf(path, sizeof(path), "%s%s", prefix, relative_path);

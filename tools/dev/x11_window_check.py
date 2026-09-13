@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
 """外部验证：AlGUI 的 X11 窗口是否真的把像素画到了 X 服务器上。
 
-思路：用 xwd 抓 root 窗口的原始像素，然后在像素区里数
-AlGUI 演示窗口的背景色 RGBA(32,33,36) 出现的次数。
-窗口建在 (0,0) 且 720x400，所以背景色必须在左上角大片出现。
+思路：用 xwd 抓 root 窗口的原始像素，然后在像素区里数两类颜色：
+  1. 窗口背景色 RGB(32,33,36) —— 证明窗口路径通了（cairo 的 xlib surface 创建失败是静默的，
+     只有从 X 服务器侧看像素才能证明）
+  2. **素材色**（九宫格皮肤的角/边/中心、图标按钮的金色齿轮）—— 证明图像层不只画在离屏画布上，
+     也真的落到了 X11 窗口里
 
-这一步不依赖程序自报成功 —— cairo 的 xlib surface 创建失败是静默的，
-只有从 X 服务器侧看像素才能证明窗口路径真的走通了。
+这一步不依赖程序自报成功，也不依赖程序自己导出的 PNG。
 
 用法: x11_window_check.py <root.xwd> [expected_width expected_height]
 """
 import struct
 import sys
+
+# 数出来的素材色必须达到的最小像素数。阈值按"最小可辨认面积"取，不按实测值取：
+#   角 ≈ 16x16 的圆角块，去掉圆角外的透明部分约 200px    → 40
+#   边 = 16 宽 × 12 高的中带 ≈ 192px                     → 40
+#   中心 = 148 × 12 = 1776px，扣掉文字覆盖后仍有数百      → 200
+#   按钮底色 ≈ 180 × 44 扣掉图标与文字                    → 2000
+ASSET_CHECKS = [
+    ("九宫格角(红)", (0xDC, 0x46, 0x46), 40),
+    ("九宫格边(黄)", (0xE6, 0xDC, 0x50), 40),
+    ("九宫格心(蓝)", (0x3C, 0x6E, 0xC8), 200),
+    ("五态图悬停格", (0x50, 0x7C, 0xC6), 400),
+    ("图标按钮底色", (0x60, 0x52, 0x9C), 2000),
+]
 
 
 def parse(path: str):
@@ -54,10 +68,25 @@ def main() -> int:
 
     hits = pixels.count(needle)
     print(f"背景色命中像素数: {hits}")
-    if hits > 10000:
+
+    # 素材色同样按 BGR 三字节（X 的 24bpp ZPixmap 顺序）搜 —— 用字节计数就与位置无关，
+    # 窗口被摆到哪里都不影响结论
+    asset_failed = 0
+    for name, (r, g, b), minimum in ASSET_CHECKS:
+        found = pixels.count(bytes((b, g, r)))
+        ok = found >= minimum
+        if not ok:
+            asset_failed += 1
+        print(f"素材色 {name:<14} #{r:02X}{g:02X}{b:02X} 命中 {found:>7}（需 ≥{minimum}）"
+              f"  {'OK' if ok else '不符 ✘'}")
+
+    if hits > 10000 and asset_failed == 0:
         print("X11_WINDOW_PAINTED_OK")
         return 0
-    print("X11_WINDOW_NOT_PAINTED")
+    if hits <= 10000:
+        print("X11_WINDOW_NOT_PAINTED")
+    if asset_failed:
+        print(f"X11_WINDOW_ASSET_MISSING({asset_failed})")
     return 1
 
 
