@@ -1,0 +1,9 @@
+# 行尾纪律：源码统一 LF；Windows 专用的 .cmd 必须 CRLF
+# （cmd.exe 按 OEM 代码页读批处理，LF-only 会把整行拆碎执行 —— 踩过这个坑）
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary

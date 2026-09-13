@@ -1,0 +1,270 @@
+// ============================================================================
+//  ABI 实现层：公共 C 头 → 内部 C++ 内核
+//
+//  这一层只做四件事：
+//    1. 指针转换（static_cast，靠 abi_types.h 的继承关系，不用 reinterpret_cast 赌）
+//    2. 句柄合法性校验（引擎注册表，挡住野指针/已释放句柄）
+//    3. UTF-8 → 内核字符串（内核只认 UTF-8）
+//    4. 兜住异常，绝不让 C++ 异常穿过 C ABI 边界
+// ============================================================================
+#include <algui/algui.h>
+
+#include "core/engine.h"
+#include "core/widget.h"
+#include "core/window.h"
+#include "widgets/widgets.h"
+
+#include <exception>
+#include <memory>
+#include <string>
+
+namespace {
+
+thread_local std::string g_last_error;
+
+void set_global_error(std::string msg) { g_last_error = std::move(msg); }
+
+alg::Engine* as_engine(alg_engine* e) noexcept {
+    return e == nullptr ? nullptr : static_cast<alg::Engine*>(e);
+}
+
+alg::Window* as_window(alg_window* w) {
+    if (w == nullptr) { set_global_error("window 句柄为 NULL"); return nullptr; }
+    auto* win = static_cast<alg::Window*>(w);
+    if (!win->engine().is_valid_window(win)) { set_global_error("window 句柄已失效"); return nullptr; }
+    return win;
+}
+
+alg::Widget* as_widget(alg_widget* w) {
+    if (w == nullptr) { set_global_error("widget 句柄为 NULL"); return nullptr; }
+    auto* widget = static_cast<alg::Widget*>(w);
+    if (!widget->engine().is_valid_widget(widget)) { set_global_error("widget 句柄已失效"); return nullptr; }
+    return widget;
+}
+
+alg::Color to_color(alg_color c) noexcept { return alg::Color{c.r, c.g, c.b, c.a}; }
+alg::RectF to_rect(const alg_rect& r) noexcept { return alg::RectF{r.x, r.y, r.w, r.h}; }
+alg::HAlign to_halign(int v) noexcept {
+    return v == ALG_ALIGN_CENTER ? alg::HAlign::Center
+         : v == ALG_ALIGN_RIGHT  ? alg::HAlign::Right
+                                 : alg::HAlign::Left;
+}
+alg::VAlign to_valign(int v) noexcept {
+    return v == ALG_VALIGN_MIDDLE ? alg::VAlign::Middle
+         : v == ALG_VALIGN_BOTTOM ? alg::VAlign::Bottom
+                                  : alg::VAlign::Top;
+}
+
+alg_widget* create_widget(alg_widget* parent, const alg_rect* rect, int kind, const char* text) {
+    alg::Widget* p = as_widget(parent);
+    if (p == nullptr) return nullptr;
+
+    alg::Engine& engine = p->engine();
+    std::unique_ptr<alg::Widget> widget;
+    switch (kind) {
+        case ALG_WIDGET_CONTAINER: widget = std::make_unique<alg::Container>(engine); break;
+        case ALG_WIDGET_LABEL:     widget = std::make_unique<alg::Label>(engine); break;
+        case ALG_WIDGET_BUTTON:    widget = std::make_unique<alg::Button>(engine); break;
+        default: set_global_error("未知控件类型"); return nullptr;
+    }
+    if (rect != nullptr) widget->set_bounds(to_rect(*rect));
+    if (text != nullptr) widget->set_text(text);
+
+    alg::Widget* added = p->add_child(std::move(widget));
+    return static_cast<alg_widget*>(added);
+}
+
+struct ClickBridge {
+    alg_click_fn fn = nullptr;
+    void*        user = nullptr;
+};
+
+} // namespace
+
+extern "C" {
+
+// ---------------------------------------------------------------- 引擎 ----
+alg_engine* ALG_CALL alg_engine_create(const alg_engine_desc* desc) {
+    try {
+        alg::EngineConfig cfg;
+        if (desc != nullptr && desc->default_font_utf8 != nullptr) cfg.default_font_utf8 = desc->default_font_utf8;
+        if (desc != nullptr && desc->default_font_size > 0.0f) cfg.default_font_size = desc->default_font_size;
+
+        auto engine = std::make_unique<alg::Engine>();
+        if (!engine->init(cfg)) {
+            set_global_error(engine->last_error());
+            return nullptr;
+        }
+        return static_cast<alg_engine*>(engine.release());
+    } catch (const std::exception& e) {
+        set_global_error(std::string("alg_engine_create 异常: ") + e.what());
+    } catch (...) {
+        set_global_error("alg_engine_create 未知异常");
+    }
+    return nullptr;
+}
+
+void ALG_CALL alg_engine_destroy(alg_engine* engine) {
+    delete as_engine(engine);
+}
+
+const char* ALG_CALL alg_last_error(const alg_engine* engine) {
+    if (engine != nullptr) {
+        const std::string& msg = static_cast<const alg::Engine*>(engine)->last_error();
+        return msg.empty() ? "" : msg.c_str();
+    }
+    return g_last_error.empty() ? "" : g_last_error.c_str();
+}
+
+int ALG_CALL alg_run(alg_engine* engine) {
+    alg::Engine* e = as_engine(engine);
+    if (e == nullptr) { set_global_error("engine 句柄为 NULL"); return -1; }
+    return e->run();
+}
+
+void ALG_CALL alg_quit(alg_engine* engine) {
+    if (alg::Engine* e = as_engine(engine)) e->quit();
+}
+
+uint32_t ALG_CALL alg_engine_thread_id(const alg_engine* engine) {
+    const auto* e = static_cast<const alg::Engine*>(engine);
+    return e == nullptr ? 0u : e->thread_id();
+}
+
+// ---------------------------------------------------------------- 窗口 ----
+alg_window* ALG_CALL alg_window_create(alg_engine* engine, const alg_window_desc* desc) {
+    alg::Engine* e = as_engine(engine);
+    if (e == nullptr) { set_global_error("engine 句柄为 NULL"); return nullptr; }
+
+    std::string title = "AlGUI";
+    int width = 800;
+    int height = 600;
+    if (desc != nullptr) {
+        if (desc->title_utf8 != nullptr) title = desc->title_utf8;
+        if (desc->width > 0) width = desc->width;
+        if (desc->height > 0) height = desc->height;
+    }
+    alg::Window* win = e->create_window(title, width, height);
+    return static_cast<alg_window*>(win);
+}
+
+void ALG_CALL alg_window_show(alg_window* window) {
+    if (alg::Window* w = as_window(window)) w->show();
+}
+
+void ALG_CALL alg_window_destroy(alg_window* window) {
+    if (alg::Window* w = as_window(window)) w->engine().destroy_window(w);
+}
+
+alg_widget* ALG_CALL alg_window_root(alg_window* window) {
+    alg::Window* w = as_window(window);
+    return w == nullptr ? nullptr : static_cast<alg_widget*>(&w->root());
+}
+
+alg_size ALG_CALL alg_window_client_size(alg_window* window) {
+    alg::Window* w = as_window(window);
+    if (w == nullptr) return alg_size{0.0f, 0.0f};
+    const alg::SizeF s = w->client_size();
+    return alg_size{s.w, s.h};
+}
+
+void ALG_CALL alg_window_invalidate(alg_window* window) {
+    if (alg::Window* w = as_window(window)) w->invalidate();
+}
+
+int ALG_CALL alg_window_render_to_png(alg_window* window, const char* path_utf8,
+                                     int32_t width, int32_t height) {
+    alg::Window* w = as_window(window);
+    if (w == nullptr || path_utf8 == nullptr) return 0;
+    try {
+        return w->render_offscreen_png(path_utf8, width, height) ? 1 : 0;
+    } catch (...) {
+        set_global_error("alg_window_render_to_png 异常");
+        return 0;
+    }
+}
+
+void ALG_CALL alg_window_inject_mouse(alg_window* window, int32_t evt, float x, float y) {
+    if (alg::Window* w = as_window(window)) w->inject_mouse(evt, x, y);
+}
+
+// ---------------------------------------------------------------- 控件 ----
+alg_widget* ALG_CALL alg_container_create(alg_widget* parent, const alg_rect* rect) {
+    return create_widget(parent, rect, ALG_WIDGET_CONTAINER, nullptr);
+}
+
+alg_widget* ALG_CALL alg_label_create(alg_widget* parent, const alg_rect* rect, const char* text_utf8) {
+    return create_widget(parent, rect, ALG_WIDGET_LABEL, text_utf8);
+}
+
+alg_widget* ALG_CALL alg_button_create(alg_widget* parent, const alg_rect* rect, const char* text_utf8) {
+    return create_widget(parent, rect, ALG_WIDGET_BUTTON, text_utf8);
+}
+
+void ALG_CALL alg_widget_destroy(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr) return;
+    if (auto owned = w->detach_from_parent()) {
+        owned.reset();          // 析构 → 从引擎注册表注销
+    } else {
+        set_global_error("alg_widget_destroy: 该控件没有父节点（根容器不能这样销毁）");
+    }
+}
+
+void ALG_CALL alg_widget_set_text(alg_widget* widget, const char* text_utf8) {
+    if (alg::Widget* w = as_widget(widget)) w->set_text(text_utf8 != nullptr ? text_utf8 : "");
+}
+
+void ALG_CALL alg_widget_set_bounds(alg_widget* widget, const alg_rect* rect) {
+    if (alg::Widget* w = as_widget(widget); w != nullptr && rect != nullptr) w->set_bounds(to_rect(*rect));
+}
+
+void ALG_CALL alg_widget_set_visible(alg_widget* widget, int visible) {
+    if (alg::Widget* w = as_widget(widget)) w->set_visible(visible != 0);
+}
+
+void ALG_CALL alg_widget_set_enabled(alg_widget* widget, int enabled) {
+    if (alg::Widget* w = as_widget(widget)) w->set_enabled(enabled != 0);
+}
+
+void ALG_CALL alg_widget_set_bg_color(alg_widget* widget, alg_color color) {
+    if (alg::Widget* w = as_widget(widget)) w->set_bg(to_color(color));
+}
+
+void ALG_CALL alg_widget_set_text_color(alg_widget* widget, alg_color color) {
+    if (alg::Widget* w = as_widget(widget)) w->set_fg(to_color(color));
+}
+
+void ALG_CALL alg_widget_set_font_size(alg_widget* widget, float size) {
+    if (alg::Widget* w = as_widget(widget); w != nullptr && size > 0.0f) w->style().size = size;
+}
+
+void ALG_CALL alg_widget_set_text_wrap(alg_widget* widget, int wrap) {
+    if (alg::Widget* w = as_widget(widget)) w->style().wrap = (wrap != 0);
+}
+
+void ALG_CALL alg_widget_set_text_align(alg_widget* widget, alg_halign h, alg_valign v) {
+    if (alg::Widget* w = as_widget(widget)) w->set_text_align(to_halign(h), to_valign(v));
+}
+
+int ALG_CALL alg_widget_kind_of(const alg_widget* widget) {
+    if (widget == nullptr) return -1;
+    const auto* w = static_cast<const alg::Widget*>(widget);
+    if (!w->engine().is_valid_widget(w)) return -1;
+    return static_cast<int>(w->kind());
+}
+
+void ALG_CALL alg_widget_on_click(alg_widget* widget, alg_click_fn fn, void* user) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr) return;
+    if (fn == nullptr) {
+        w->on_click(nullptr);
+        return;
+    }
+    auto bridge = std::make_shared<ClickBridge>(ClickBridge{fn, user});
+    w->on_click([bridge](alg::Widget& self) {
+        bridge->fn(static_cast<alg_widget*>(&self), bridge->user);
+    });
+}
+
+} // extern "C"

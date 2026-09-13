@@ -1,0 +1,20 @@
+# 构建产物与环境私有文件一律不入库（对比 XCGUI 把 .user/.APS/预编译 .lib 提交进来）
+build/
+out/
+*.user
+*.aps
+*.APS
+*.ncb
+*.suo
+*.sdf
+*.opendb
+.vs/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.png
+!docs/**/*.png
