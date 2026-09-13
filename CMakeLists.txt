@@ -6,6 +6,9 @@ project(AlGUI VERSION 0.1.0 LANGUAGES CXX C)
 #   * 内核不 include windows.h / d2d1.h / X11 —— 平台相关代码全部关在 src/backend/ 里
 option(ALGUI_BUILD_SHARED "把 AlGUI 编成动态库（对外只暴露纯 C ABI）" OFF)
 option(ALGUI_BUILD_DEMO   "编译 demo 与自检程序" ON)
+# 可选层：声明式 UI（JSON 文档 + CSS 式样式）。
+# 关掉它等于"内核 + 内置控件 + 图像层"，既不编 CSS/JSON 解析器，也不链接 vendored krnln。
+option(ALGUI_BUILD_DECL   "编译声明式层（JSON 文档 + CSS 式样式，依赖 vendored krnln::json）" ON)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,15 +27,19 @@ set(ALGUI_CORE_SOURCES
   src/widgets/label.cpp
   src/widgets/button.cpp
   src/abi/algui_abi.cpp
-  # 声明式层（可选模块）：CSS 式样式表解析 + 层叠求值。
-  # 它跟扩展控件一样只用公共 ABI 与 core 的纯数据类型，不认识任何具体控件的 setter。
+  # 扩展控件：只用公共 C ABI 实现，放在内核之外。
+  # 它跟 src/core、src/backend 没有任何编译依赖 —— 只有 include/algui 的两个头。
+  extras/algui_extras.cpp
+)
+
+# 声明式层（可选）：CSS 式样式表解析 + 层叠求值 + JSON 文档加载。
+# 跟扩展控件一样只用公共 ABI 与 core 的纯数据类型，不认识任何具体控件的 setter；
+# 因此它整块可以关掉（ALGUI_BUILD_DECL=OFF），关掉后连 krnln::json 都不链接。
+set(ALGUI_DECL_SOURCES
   src/decl/diagnostic.cpp
   src/decl/stylesheet.cpp
   src/decl/apply.cpp
   src/decl/document.cpp
-  # 扩展控件：只用公共 C ABI 实现，放在内核之外。
-  # 它跟 src/core、src/backend 没有任何编译依赖 —— 只有 include/algui 的两个头。
-  extras/algui_extras.cpp
 )
 
 if(WIN32)
@@ -49,6 +56,9 @@ else()
 endif()
 
 set(ALGUI_SOURCES ${ALGUI_CORE_SOURCES} ${ALGUI_BACKEND_SOURCES})
+if(ALGUI_BUILD_DECL)
+  list(APPEND ALGUI_SOURCES ${ALGUI_DECL_SOURCES})
+endif()
 
 if(MSVC)
   # /utf-8 是「外层 UTF-8」纪律的一部分：源码与字面量统一按 UTF-8 解释
@@ -81,7 +91,9 @@ target_include_directories(algui
   PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 # 声明式层的 JSON 走 vendored krnln（SYSTEM 引入，第三方头的告警不污染 /W4）
-target_link_libraries(algui PRIVATE krnln_json)
+if(ALGUI_BUILD_DECL)
+  target_link_libraries(algui PRIVATE krnln_json)
+endif()
 
 if(WIN32)
   # 后端所需系统库；换平台时这里换分支即可，公共 ABI 不变
@@ -112,19 +124,21 @@ if(ALGUI_BUILD_DEMO)
     ALGUI_DEMO_ROOT_UTF8="${CMAKE_CURRENT_SOURCE_DIR}/")
 endif()
 
-# vendored JSON 的冒烟测试：证明"拷进来的库"真的能用（版本/数值语义/异常语义都断言一遍）
+# vendored JSON 的冒烟测试：证明"拷进来的库"真的能用（数值语义/异常语义/键序都断言一遍）
 add_executable(algui_json_smoke tests/decl/json_smoke.cpp)
 target_link_libraries(algui_json_smoke PRIVATE krnln_json)
 
-# 样式表解析/层叠的断言测试（语义都要钉死：特异性、伪类槽、变量、以及"不支持的必须报出来"）
-add_executable(algui_decl_test tests/decl/stylesheet_test.cpp)
-target_include_directories(algui_decl_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(algui_decl_test PRIVATE algui)
+if(ALGUI_BUILD_DECL)
+  # 样式表解析/层叠的断言测试（语义钉死：特异性、伪类槽、变量、以及"不支持的必须报出来"）
+  add_executable(algui_decl_test tests/decl/stylesheet_test.cpp)
+  target_include_directories(algui_decl_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(algui_decl_test PRIVATE algui)
 
-# 声明式层端到端：JSON 文档 → 控件树 → 样式套用（含换肤与"看不懂就报出来"）
-add_executable(algui_document_test tests/decl/document_test.cpp)
-target_include_directories(algui_document_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(algui_document_test PRIVATE algui)
+  # 声明式层端到端：JSON 文档 → 控件树 → 样式套用（含换肤幂等与"看不懂就报出来"）
+  add_executable(algui_document_test tests/decl/document_test.cpp)
+  target_include_directories(algui_document_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(algui_document_test PRIVATE algui)
+endif()
 
 # 编译期断言：公共头必须能被纯 C 编译器接受（规则 1 的自动 enforcement）
 add_library(algui_abi_c_check OBJECT tests/abi_c/test_c_header.c)

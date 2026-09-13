@@ -123,6 +123,17 @@ build.cmd Release      :: 默认 Release；等价于 Debug
 * 构建同时会用 **C 编译器**编译 `tests/abi_c/test_c_header.c` —— 公共头一旦被塞进平台/C++ 类型就编译失败，
   规则 1 是自动 enforcement 而不是靠自觉。
 
+### 可选的声明式层
+
+```cmd
+:: 不要 JSON/CSS 那一层时：既不编解析器，也不链接 vendored krnln
+cmake -S . -B build\nodecl -DALGUI_BUILD_DECL=OFF -DCMAKE_BUILD_TYPE=Release
+```
+
+这一条是**验证过**的：关掉后 `src/decl/*` 一个都不编、两个声明式测试目标消失、
+demo 自检照常通过（内核 + 内置控件 + 图像层 + 扩展控件自成一套可用的库）。
+"可选层"如果只写在文档里而从没关掉编过一遍，那就不算可选。
+
 > 踩坑记录：`build.cmd` 必须是 **ASCII-only + CRLF**。cmd.exe 按 OEM 代码页读批处理文件，
 > 中文注释会变乱码、LF-only 换行会被拆行执行（第一次构建就是这么挂的）。
 
