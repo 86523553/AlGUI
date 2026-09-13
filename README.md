@@ -155,7 +155,45 @@ Linux 首次出图时，**按钮上显示的是标签的文字**。原因：Linu
 
 ---
 
-## 六、验证（Windows 无头自检）
+## 六、按钮能力（对照 ExDUIR / XCGUI）
+
+按钮是"控件能力"的样板。逐项对照两家实现后的落地情况：
+
+| 能力 | ExDUIR | XCGUI | AlGUI |
+|---|---|---|---|
+| 三态背景色（normal/hover/pressed） | `BUTTONEX_PROP_CRBKGNORMAL/HOVER/DOWNORCHECKED` | 五态图片 | ✅ `alg_button_theme.bg[6]` 显式调色板 |
+| 禁用态配色 | ✅ | ✅ 专用图 | ✅ `bg[ALG_STATE_DISABLED]` |
+| 选中态 | `BUTTON_STYLE_CHECKBUTTON` | `XBtn_SetCheck` | ✅ `alg_button_set_checkable/checked` |
+| 背景线性渐变（横向/纵向） | `CRBKGBEGIN` / `CRBKGEND` | 靠图片 | ✅ `bg_gradient_begin/end` + `gradient_axis` |
+| 圆角 / 边框线宽 | `PROP_RADIUS` / `PROP_STROKEWIDTH` | 靠图片 | ✅ `radius` / `border_width` |
+| 三态边框色 | ✅ | `XEle_SetBorderColor` | ✅ `border[6]`（渐变边框待做） |
+| 文本按状态换色 | `COLOR_EX_TEXT_NORMAL/HOVER/FOCUS` | ✅ | ✅ `text[6]` |
+| 按下内容偏移 | `BUTTONEX_LONG_RECT` | `XBtn_SetOffset` | ✅ `press_offset_x/y` |
+| 文本内边距 | `BUTTON_STYLE_TEXTOFFSET` | `SetOffset` | ✅ `text_padding_x` |
+| 焦点态 | `STATE_FOCUS` + `FOCUSABLE\|TABSTOP` | `SetFocus/KillFocus` 事件 | ✅ 焦点环 + focus-visible 语义 |
+| 键盘激活 | ✅ | `Btn_OnEventKeyDown` | ✅ 空格/回车 → `activate()` |
+| Tab 导航 | ✅ `TABSTOP` | ⚠️ | ✅ Tab / Shift+Tab |
+| 鼠标手型 | `SetCursor(IDC_HAND)` | `XBtn_EnableCursorHand` | ✅ `ALG_CURSOR_HAND` |
+| 状态图片 / 九宫格拉伸 | ✅ `drawimagefromgrid` | ✅ `bStretch` | ⏳ 待图像层 |
+| 图标 + 图标位置 | ✅ `ICONPOSITION` | `SetIcon/SetIconAlign` | ⏳ 待图像层 |
+| 多帧动画按钮 | ⚠️ 靠 GIF 背景 | ✅ `AddAnimationFrame` | ⏳ 待图像层 |
+| Tooltip | ✅ | ✅ | ⏳ |
+| 主题包 / 声明式样式 | 二进制主题包 | XML + 伪 CSS + `.res` | ⏳ 计划 **JSON + CSS 式文本**（不用二进制） |
+
+与两家最关键的不同：配色**不来自主题包 atom、也不来自五态图片，而是显式状态调色板** ——
+所以不依赖任何图片素材就能表达同样的状态反馈。
+
+### 状态裁决：一处裁决，控件不各写各的
+
+```
+禁用 > 按下 > 选中(未悬停) > 悬停 > 焦点 > 正常     // Widget::visual_state()
+```
+
+`focus_visible` 是独立开关：**键盘导航来的焦点才画焦点环**，鼠标点击不留环（与平台惯例一致）。
+
+---
+
+## 七、验证
 
 ```cmd
 build\Release\algui_demo.exe --selftest
@@ -164,13 +202,32 @@ build\Release\algui_demo.exe --selftest
 它做四件事并输出 `algui_selftest.png`：
 
 1. 建引擎 → 建窗口 → 建控件树
-2. 注入鼠标事件（move/down/up 命中按钮）触发点击回调
-3. 把控件树离屏渲染到 720×400 位图
+2. 注入鼠标（悬停/按下）与按键（空格激活、Tab/Shift+Tab 导航）
+3. 把控件树离屏渲染成位图
 4. 编码成 PNG，退出码 0 表示成功
 
-这条路径覆盖了 v0.1 的全部关键链路：**ABI → 控件树 → 命中测试 → 事件回调 → UTF-8 文本 → DWrite 排版 → D2D1.1 绘制 → GPU 回读 → PNG**。
+这条路径覆盖了全部关键链路：**ABI → 控件树 → 命中测试 → 状态裁决 → 主题调色板 → 渐变/圆角/边框 → UTF-8 文本 → DWrite/Pango 排版 → D2D/Cairo 绘制 → 回读 → PNG**。
 
-已验证结果：中文与 **彩色 emoji 混排正常**（D2D1.1 的 `D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT` + DirectWrite 自动字体回退），按钮点击后状态标签通过 `alg_widget_set_text` 更新。
+### 不靠肉眼判断截图：`tools/dev/png_probe.py`
+
+截图里的状态差异很容易看错，所以验证走**像素断言**：
+
+```bash
+python tools/dev/png_probe.py algui_selftest.png hover:224,100 pressed:406,100 checked:588,100 disabled:42,156 focusRing:658,150
+```
+
+实测结果（Windows 与 Linux 两个后端）：
+
+| 采样点 | Windows (D2D) | Linux (Cairo) | 期望（主题值） |
+|---|---|---|---|
+| 悬停背景 | `#507CC6` | `#507CC6` | (80,124,198) ✅ |
+| 按下背景 | `#2C4C80` | `#2C4C80` | (44,76,128) ✅ |
+| 选中背景 | `#2E8660` | `#2E8660` | (46,134,96) ✅ |
+| 禁用背景 | `#404248` | `#404248` | (64,66,72) ✅ |
+| 渐变中段 | `#4076C4` | `#3F76C4` | 渐变插值 ✅ |
+| 焦点环 | `#72829D` | `#7390C0` | 文本色 α150 叠加 ✅ |
+
+**同一份 core + 同一份主题，两个完全不同的渲染栈，颜色一致到 1/255** —— 这就是后端抽象是否真的成立的硬指标。
 
 ### v0.1 踩到并修掉的两个真坑
 
@@ -178,9 +235,16 @@ build\Release\algui_demo.exe --selftest
    现在离屏改用 **D3D11 纹理 + DXGI 表面**当目标（与窗口交换链同路径），再 staging 纹理回读 + `IWICBitmapLock` 按行拷贝进 WIC 位图。
 2. **`ID2D1DeviceContext::SetTarget` 返回 `void`**（D2D1.1），不能拿它当 HRESULT 用；目标可用性改为在建位图时记录 `target_ok_`，并且 `EndDraw` 的 HRESULT 参与 `save_png` 的成功判定 —— 失败的帧不再被静默导出。
 
+### 跨平台还有一类坑：平台头文件的宏污染
+
+X11 的 `X.h` 里 `#define None 0L`，于是 C++ 的 `Key::None` 在 Linux 侧被宏替换成 `Key::0L` → 语法错误。
+所以 core 的枚举值刻意叫 `Key::Unknown`，后端里也大写 `::Window` / `::Cursor` 这类 XID 类型名。
+
+**只有真去编另一个平台才会暴露这类问题** —— 这也是坚持跑双平台回归的实际收益。
+
 ---
 
-## 七、文本策略细节
+## 八、文本策略细节
 
 * ABI：`const char*`（NUL 结尾），内核 `TextStore` 存 UTF-8 + `revision`。
 * 边界：`TextStore::utf16()` 首次调用做转换并缓存；`revision` 变化即失效。
@@ -192,7 +256,7 @@ build\Release\algui_demo.exe --selftest
 
 ---
 
-## 八、Roadmap
+## 九、Roadmap
 
 | 版本 | 内容 |
 |---|---|

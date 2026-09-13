@@ -267,4 +267,108 @@ void ALG_CALL alg_widget_on_click(alg_widget* widget, alg_click_fn fn, void* use
     });
 }
 
+// ------------------------------------------------------------ 按钮主题 ----
+namespace {
+
+alg::Color from_api(alg_color c) noexcept { return alg::Color{c.r, c.g, c.b, c.a}; }
+alg_color to_api(alg::Color c) noexcept { return alg_color{c.r, c.g, c.b, c.a}; }
+
+} // namespace
+
+void ALG_CALL alg_button_get_default_theme(alg_button_theme* out_theme) {
+    if (out_theme == nullptr) return;
+    const alg::ButtonTheme defaults = alg::default_button_theme();
+
+    *out_theme = alg_button_theme{};
+    out_theme->struct_size = sizeof(alg_button_theme);
+    for (int i = 0; i < ALG_STATE_COUNT; ++i) {
+        out_theme->bg[i] = to_api(defaults.bg[i]);
+        out_theme->border[i] = to_api(defaults.border[i]);
+        out_theme->text[i] = to_api(defaults.text[i]);
+    }
+    out_theme->radius = defaults.radius;
+    out_theme->border_width = defaults.border_width;
+    out_theme->bg_gradient_begin = to_api(defaults.gradient_begin);
+    out_theme->bg_gradient_end = to_api(defaults.gradient_end);
+    out_theme->gradient_axis = defaults.gradient_horizontal ? 1u : 0u;
+    out_theme->press_offset_x = defaults.press_offset_x;
+    out_theme->press_offset_y = defaults.press_offset_y;
+    out_theme->text_padding_x = defaults.text_padding_x;
+}
+
+int ALG_CALL alg_button_set_theme(alg_widget* widget, const alg_button_theme* theme) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || theme == nullptr) return 0;
+    if (w->kind() != alg::WidgetKind::Button) {
+        set_global_error("alg_button_set_theme: 该控件不是按钮");
+        return 0;
+    }
+
+    alg::ButtonTheme t{};
+    for (int i = 0; i < ALG_STATE_COUNT; ++i) {
+        t.bg[i] = from_api(theme->bg[i]);
+        t.border[i] = from_api(theme->border[i]);
+        t.text[i] = from_api(theme->text[i]);
+    }
+    t.radius = theme->radius >= 0.0f ? theme->radius : 0.0f;
+    t.border_width = theme->border_width >= 0.0f ? theme->border_width : 0.0f;
+    t.gradient_begin = from_api(theme->bg_gradient_begin);
+    t.gradient_end = from_api(theme->bg_gradient_end);
+    t.gradient_horizontal = theme->gradient_axis == 1u;
+    t.press_offset_x = theme->press_offset_x;
+    t.press_offset_y = theme->press_offset_y;
+    t.text_padding_x = theme->text_padding_x >= 0.0f ? theme->text_padding_x : 0.0f;
+
+    static_cast<alg::Button*>(w)->set_theme(t);
+    return 1;
+}
+
+// -------------------------------------------------------------- 选中态 ----
+void ALG_CALL alg_button_set_checkable(alg_widget* widget, int checkable) {
+    if (alg::Widget* w = as_widget(widget)) w->set_checkable(checkable != 0);
+}
+
+void ALG_CALL alg_button_set_checked(alg_widget* widget, int checked) {
+    if (alg::Widget* w = as_widget(widget)) w->set_checked(checked != 0);
+}
+
+int ALG_CALL alg_button_is_checked(alg_widget* widget) {
+    const alg::Widget* w = as_widget(widget);
+    return w != nullptr && w->checked() ? 1 : 0;
+}
+
+// ---------------------------------------------------------- 焦点与光标 ----
+void ALG_CALL alg_widget_set_focusable(alg_widget* widget, int focusable) {
+    if (alg::Widget* w = as_widget(widget)) w->set_focusable(focusable != 0);
+}
+
+void ALG_CALL alg_widget_set_focus(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || w->window() == nullptr) return;
+    w->window()->set_focus(w);
+    w->set_focus_visible(true);          // 程序化聚焦按键盘聚焦处理，画焦点环
+    w->window()->invalidate();
+}
+
+alg_widget* ALG_CALL alg_window_focused_widget(alg_window* window) {
+    alg::Window* win = as_window(window);
+    if (win == nullptr) return nullptr;
+    return static_cast<alg_widget*>(win->focused());
+}
+
+void ALG_CALL alg_widget_set_cursor(alg_widget* widget, alg_cursor cursor) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr) return;
+    if (cursor < ALG_CURSOR_ARROW || cursor > ALG_CURSOR_TEXT) cursor = ALG_CURSOR_ARROW;
+    w->set_cursor(static_cast<alg::Cursor>(cursor));
+}
+
+void ALG_CALL alg_window_inject_key(alg_window* window, alg_key key, int shift) {
+    if (window == nullptr) return;
+    auto* win = static_cast<alg::Window*>(window);
+    if (!win->engine().is_valid_window(win)) return;
+    if (key < ALG_KEY_NONE || key > ALG_KEY_DOWN) key = ALG_KEY_NONE;
+    win->inject_key(static_cast<alg::Key>(key), shift != 0);
+}
+
 } // extern "C"

@@ -30,6 +30,28 @@ struct SizeF { float w = 0.0f, h = 0.0f; };
 enum class HAlign { Left, Center, Right };
 enum class VAlign { Top, Middle, Bottom };
 
+/// 控件视觉状态。顺序与公共 ABI 的 alg_widget_state 一一对应，
+/// 直接当调色板数组下标用。
+enum class WidgetState {
+    Normal = 0,
+    Hover = 1,
+    Pressed = 2,
+    Checked = 3,
+    Disabled = 4,
+    Focused = 5,
+    Count = 6
+};
+
+/// 鼠标光标（平台后端映射到各自的原生光标）
+enum class Cursor { Arrow = 0, Hand = 1, Text = 2 };
+
+/// 归一化按键：平台后端把 VK_* / XK_* 映射到这一组，core 只认这些。
+/// 注意：枚举值刻意不叫 None —— X11 的 X.h 里有 `#define None 0L`，
+/// 叫 None 会在 Linux 侧被宏替换成语法错误（跨平台实测踩到）。
+enum class Key { Unknown = 0, Tab, Space, Enter, Escape, Left, Right, Up, Down };
+
+constexpr int state_index(WidgetState s) noexcept { return static_cast<int>(s); }
+
 struct RectF {
     float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
 };

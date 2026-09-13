@@ -33,6 +33,11 @@ public:
     virtual void fill_rect(const RectF& r, Color c) = 0;
     virtual void fill_round_rect(const RectF& r, float radius, Color c) = 0;
     virtual void stroke_rect(const RectF& r, Color c, float width) = 0;
+    /// 圆角描边（按钮焦点环 / 圆角边框用）
+    virtual void stroke_round_rect(const RectF& r, float radius, Color c, float width) = 0;
+    /// 线性渐变填充（按钮渐变背景用）。begin/end 为端点色
+    virtual void fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
+                                          bool horizontal) = 0;
 
     virtual SizeF measure_text(const TextRun& run, float max_width) = 0;
     virtual void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) = 0;
@@ -61,6 +66,8 @@ struct WindowCallbacks {
     virtual void on_mouse_move(float x, float y, bool leaving) = 0;
     virtual void on_mouse_down(float x, float y) = 0;
     virtual void on_mouse_up(float x, float y) = 0;
+    /// 归一化按键（平台层负责把 VK_* / XK_* 映射过来）
+    virtual void on_key_down(Key key, bool shift) = 0;
     virtual void on_close() = 0;
 };
 
@@ -78,6 +85,8 @@ public:
     virtual void  destroy_window(void* native) = 0;
     virtual void  show_window(void* native) = 0;
     virtual void  invalidate(void* native) = 0;
+    /// 设置窗口当前光标（值语义为 alg::Cursor）
+    virtual void  set_cursor(void* native, int cursor) = 0;
     virtual SizeF client_size(void* native) = 0;
 
     virtual int   run() = 0;

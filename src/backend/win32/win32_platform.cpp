@@ -1,5 +1,5 @@
 // ============================================================================
-//  Win32 平台后端：窗口类注册 / 子类化消息泵 / 鼠标 / DPI / COM 初始化
+//  Win32 平台后端：窗口类注册 / 子类化消息泵 / 鼠标 / 键盘 / 光标 / DPI / COM
 //
 //  只做"平台"这一件事：不碰绘制、不认识 D2D。core 的 Window 通过
 //  WindowCallbacks 拿到事件，因此这个文件反过来也不依赖 core。
@@ -15,6 +15,7 @@
 #include <windowsx.h>
 
 #include <string>
+#include <string_view>
 
 // 启用 comctl32 v6：SetWindowSubclass / TrackMouseEvent 等行为的现代实现
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' " \
@@ -24,13 +25,39 @@ namespace alg {
 namespace {
 
 constexpr wchar_t kWindowClassName[] = L"AlGUI.Window.v1";
+constexpr wchar_t kCursorProp[] = L"AlGUI.WantCursor";
 
+/// 归一化按键：VK_* → alg::Key（core 只认归一化后的键）
+Key map_vk(WPARAM vk) {
+    switch (vk) {
+        case VK_TAB:    return Key::Tab;
+        case VK_SPACE:  return Key::Space;
+        case VK_RETURN: return Key::Enter;
+        case VK_ESCAPE: return Key::Escape;
+        case VK_LEFT:   return Key::Left;
+        case VK_RIGHT:  return Key::Right;
+        case VK_UP:     return Key::Up;
+        case VK_DOWN:   return Key::Down;
+        default:        return Key::Unknown;
+    }
+}
+
+HCURSOR load_cursor(int cursor) {
+    switch (cursor) {
+        case static_cast<int>(Cursor::Hand): return ::LoadCursorW(nullptr, IDC_HAND);
+        case static_cast<int>(Cursor::Text): return ::LoadCursorW(nullptr, IDC_IBEAM);
+        default:                             return ::LoadCursorW(nullptr, IDC_ARROW);
+    }
+}
+
+/// UTF-8 → UTF-16（平台边界的转换；内核一律 UTF-8）
+/// 严格模式失败时退到容错模式，避免一个非法字节让整条路径失败
 std::wstring widen_utf8(std::string_view utf8) {
     if (utf8.empty()) return {};
     UINT flags = MB_ERR_INVALID_CHARS;
     int n = ::MultiByteToWideChar(CP_UTF8, flags, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (n <= 0) {
-        flags = 0;                       // 容错：非法字节也不让整条路径失败
+        flags = 0;
         n = ::MultiByteToWideChar(CP_UTF8, flags, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
         if (n <= 0) return {};
     }
@@ -89,6 +116,23 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 cb->on_mouse_up(static_cast<float>(GET_X_LPARAM(lparam)),
                                 static_cast<float>(GET_Y_LPARAM(lparam)));
                 return 0;
+            case WM_KEYDOWN: {
+                const Key key = map_vk(wparam);
+                if (key != Key::Unknown) {
+                    const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                    cb->on_key_down(key, shift);
+                }
+                return 0;
+            }
+            case WM_SETCURSOR: {
+                // 光标由 core 的 Window 在悬停变化时设置，这里负责在系统询问时维持住
+                const auto want = reinterpret_cast<HCURSOR>(::GetPropW(hwnd, kCursorProp));
+                if (want != nullptr) {
+                    ::SetCursor(want);
+                    return TRUE;
+                }
+                break;
+            }
             case WM_DESTROY:
                 cb->on_close();
                 ::PostQuitMessage(0);
@@ -113,6 +157,7 @@ public:
     void destroy_window(void* native) override;
     void show_window(void* native) override;
     void invalidate(void* native) override;
+    void set_cursor(void* native, int cursor) override;
     SizeF client_size(void* native) override;
 
     int  run() override;
@@ -206,6 +251,15 @@ void Win32Platform::show_window(void* native) {
 void Win32Platform::invalidate(void* native) {
     if (native == nullptr) return;
     ::InvalidateRect(static_cast<HWND>(native), nullptr, FALSE);
+}
+
+void Win32Platform::set_cursor(void* native, int cursor) {
+    if (native == nullptr) return;
+    HWND hwnd = static_cast<HWND>(native);
+    HCURSOR handle = load_cursor(cursor);
+    // 存成窗口属性：WM_SETCURSOR 时用它维持光标，窗口销毁自动清理
+    ::SetPropW(hwnd, kCursorProp, reinterpret_cast<HANDLE>(handle));
+    ::SetCursor(handle);
 }
 
 SizeF Win32Platform::client_size(void* native) {

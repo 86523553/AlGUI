@@ -21,6 +21,16 @@ Widget::~Widget() {
     engine_.unregister_widget(this);
 }
 
+WidgetState Widget::visual_state() const noexcept {
+    if (!enabled_) return WidgetState::Disabled;
+    if (pressed_) return WidgetState::Pressed;
+    // 选中且未悬停时才用"选中"配色；悬停时仍给悬停反馈
+    if (checkable_ && checked_ && !hovered_) return WidgetState::Checked;
+    if (hovered_) return WidgetState::Hover;
+    if (focused_) return WidgetState::Focused;
+    return WidgetState::Normal;
+}
+
 Widget* Widget::add_child(std::unique_ptr<Widget> child) {
     if (!child) return nullptr;
     child->parent_ = this;
@@ -49,10 +59,15 @@ std::unique_ptr<Widget> Widget::detach_from_parent() {
     return nullptr;
 }
 
+void Widget::collect_focusable(std::vector<Widget*>& out) {
+    if (!visible_ || !enabled_) return;
+    if (focusable_) out.push_back(this);
+    for (auto& ch : children_) ch->collect_focusable(out);
+}
+
 void Widget::paint_tree(Canvas& c) {
     if (!visible_) return;
     paint(c);
-    // 拷贝指针而不是引用：paint 里理论上可能改树，这里按 v0.1 语义简单遍历
     for (const auto& ch : children_) ch->paint_tree(c);
 }
 
@@ -69,6 +84,13 @@ Widget* Widget::hit_test(float x, float y) {
 void Widget::invoke_click() {
     if (!enabled_) return;
     if (on_click_) on_click_(*this);
+}
+
+bool Widget::activate() {
+    if (!enabled_) return false;
+    if (checkable_) checked_ = !checked_;
+    invoke_click();
+    return true;
 }
 
 } // namespace alg

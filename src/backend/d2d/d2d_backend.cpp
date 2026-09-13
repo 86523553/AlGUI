@@ -113,6 +113,9 @@ public:
     void  fill_rect(const RectF& r, Color c) override;
     void  fill_round_rect(const RectF& r, float radius, Color c) override;
     void  stroke_rect(const RectF& r, Color c, float width) override;
+    void  stroke_round_rect(const RectF& r, float radius, Color c, float width) override;
+    void  fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
+                                   bool horizontal) override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
 
@@ -559,6 +562,39 @@ void D2DSurface::fill_round_rect(const RectF& r, float radius, Color c) {
 void D2DSurface::stroke_rect(const RectF& r, Color c, float width) {
     if (ctx_ == nullptr || !set_brush(c)) return;
     ctx_->DrawRectangle(to_d2d(r), brush_.Get(), width > 0.0f ? width : 1.0f);
+}
+
+void D2DSurface::stroke_round_rect(const RectF& r, float radius, Color c, float width) {
+    if (ctx_ == nullptr || !set_brush(c)) return;
+    const float rad = radius > 0.0f ? radius : 0.0f;
+    ctx_->DrawRoundedRectangle(D2D1::RoundedRect(to_d2d(r), rad, rad), brush_.Get(),
+                               width > 0.0f ? width : 1.0f);
+}
+
+void D2DSurface::fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
+                                          bool horizontal) {
+    if (ctx_ == nullptr) return;
+    const D2D1_POINT_2F p0 = D2D1::Point2F(r.x, r.y);
+    const D2D1_POINT_2F p1 = horizontal ? D2D1::Point2F(r.x + r.w, r.y)
+                                        : D2D1::Point2F(r.x, r.y + r.h);
+
+    D2D1_GRADIENT_STOP stops[2]{};
+    stops[0].position = 0.0f;
+    stops[0].color = to_d2d(begin);
+    stops[1].position = 1.0f;
+    stops[1].color = to_d2d(end);
+
+    ComPtr<ID2D1GradientStopCollection> collection;
+    if (FAILED(ctx_->CreateGradientStopCollection(stops, 2, &collection))) return;
+
+    ComPtr<ID2D1LinearGradientBrush> gradient;
+    if (FAILED(ctx_->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(p0, p1),
+                                               collection.Get(), &gradient))) {
+        return;
+    }
+
+    const float rad = radius > 0.0f ? radius : 0.0f;
+    ctx_->FillRoundedRectangle(D2D1::RoundedRect(to_d2d(r), rad, rad), gradient.Get());
 }
 
 SizeF D2DSurface::measure_text(const TextRun& run, float max_width) {

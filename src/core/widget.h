@@ -6,6 +6,7 @@
 //      OBJECT_LONG_* 负索引 + offsetof 传参：编译器能查到字段与类型
 //    * 控件继承公共 C ABI 的不透明句柄（alg_widget），ABI 层只需上行转换
 //    * 控件创建/销毁自动在 Engine 注册表登记，ABI 层据此做句柄合法性校验
+//    * 视觉状态由 visual_state() 统一裁决，控件不再自己拼状态判断
 // ============================================================================
 #pragma once
 
@@ -53,12 +54,36 @@ public:
     void          set_hovered(bool v) noexcept { hovered_ = v; }
     void          set_pressed(bool v) noexcept { pressed_ = v; }
 
+    // ---- 选中态（ExDUIR 的 CHECKBUTTON 样式位 / XCGUI 的 bCheck） ----
+    bool checkable() const noexcept { return checkable_; }
+    void set_checkable(bool v) noexcept { checkable_ = v; }
+    bool checked() const noexcept { return checked_; }
+    void set_checked(bool v) noexcept { checked_ = v; }
+
+    // ---- 焦点 ----
+    bool focusable() const noexcept { return focusable_; }
+    void set_focusable(bool v) noexcept { focusable_ = v; }
+    bool focused() const noexcept { return focused_; }
+    void set_focused(bool v) noexcept { focused_ = v; }
+    /// focus-visible：键盘导航来的焦点才画焦点环（鼠标点击不画），与平台惯例一致
+    bool focus_visible() const noexcept { return focus_visible_; }
+    void set_focus_visible(bool v) noexcept { focus_visible_ = v; }
+
+    // ---- 光标 ----
+    Cursor cursor() const noexcept { return cursor_; }
+    void   set_cursor(Cursor c) noexcept { cursor_ = c; }
+
+    /// 视觉状态裁决（优先级）：禁用 > 按下 > 选中(未悬停) > 悬停 > 焦点 > 正常
+    WidgetState visual_state() const noexcept;
+
     // ---- 控件树 ----
     Widget* add_child(std::unique_ptr<Widget> child);
     Widget* parent() const noexcept { return parent_; }
     const std::vector<std::unique_ptr<Widget>>& children() const noexcept { return children_; }
     /// 从父节点摘除并返回所有权（用于 alg_widget_destroy）
     std::unique_ptr<Widget> detach_from_parent();
+    /// 深度优先收集可聚焦控件（Tab 导航用）
+    void collect_focusable(std::vector<Widget*>& out);
 
     Window* window() const noexcept { return window_; }
     void    set_window(Window* w) noexcept;
@@ -76,6 +101,8 @@ public:
     using ClickHandler = std::function<void(Widget&)>;
     void on_click(ClickHandler fn) { on_click_ = std::move(fn); }
     void invoke_click();
+    /// 鼠标点击 / 空格 / 回车 都走这里：可选中控件先翻转选中态再通知
+    virtual bool activate();
 
     uint64_t id() const noexcept { return id_; }
 
@@ -94,10 +121,16 @@ protected:
     HAlign    halign_ = HAlign::Left;
     VAlign    valign_ = VAlign::Middle;
 
-    bool visible_ = true;
-    bool enabled_ = true;
-    bool hovered_ = false;
-    bool pressed_ = false;
+    bool   visible_ = true;
+    bool   enabled_ = true;
+    bool   hovered_ = false;
+    bool   pressed_ = false;
+    bool   checkable_ = false;
+    bool   checked_ = false;
+    bool   focusable_ = false;
+    bool   focused_ = false;
+    bool   focus_visible_ = false;
+    Cursor cursor_ = Cursor::Arrow;
 
     ClickHandler on_click_{};
     const uint64_t id_ = 0;

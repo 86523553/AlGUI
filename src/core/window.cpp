@@ -57,6 +57,49 @@ void Window::ensure_surface(int w, int h) {
     }
 }
 
+// ---------------------------------------------------------------- 焦点 ----
+void Window::set_focus(Widget* widget) {
+    if (focus_ == widget) return;
+    if (focus_ != nullptr) {
+        focus_->set_focused(false);
+        focus_->set_focus_visible(false);
+    }
+    focus_ = widget;
+    if (focus_ != nullptr) focus_->set_focused(true);
+    invalidate();
+}
+
+void Window::focus_step(bool backward) {
+    if (root_ == nullptr) return;
+    std::vector<Widget*> order;
+    root_->collect_focusable(order);
+    if (order.empty()) {
+        set_focus(nullptr);
+        return;
+    }
+
+    size_t index = 0;
+    if (focus_ != nullptr) {
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (order[i] == focus_) { index = i; break; }
+        }
+        if (order[index] != focus_) index = 0;      // 焦点控件已被移除
+    }
+
+    const size_t count = order.size();
+    const size_t next = backward ? (index + count - 1) % count : (index + 1) % count;
+    set_focus(order[next]);
+    order[next]->set_focus_visible(true);   // 键盘导航来的焦点才画焦点环
+}
+
+// ---------------------------------------------------------------- 光标 ----
+void Window::apply_cursor_for(Widget* hovered) {
+    if (native_ == nullptr) return;
+    const Cursor cursor = hovered != nullptr ? hovered->cursor() : Cursor::Arrow;
+    engine_.platform().set_cursor(native_, static_cast<int>(cursor));
+}
+
+// ---------------------------------------------------------------- 绘制 ----
 void Window::on_paint() {
     ensure_surface(static_cast<int>(client_.w), static_cast<int>(client_.h));
     if (!surface_ || !root_) return;
@@ -76,6 +119,7 @@ void Window::on_resize(int w, int h) {
     invalidate();
 }
 
+// ---------------------------------------------------------------- 输入 ----
 void Window::on_mouse_move(float x, float y, bool leaving) {
     if (!root_) return;
     Widget* target = leaving ? nullptr : root_->hit_test(x, y);
@@ -84,12 +128,23 @@ void Window::on_mouse_move(float x, float y, bool leaving) {
     if (hover_ != nullptr) hover_->set_hovered(false);
     hover_ = target;
     if (hover_ != nullptr) hover_->set_hovered(true);
+    apply_cursor_for(hover_);
     invalidate();
 }
 
 void Window::on_mouse_down(float x, float y) {
     if (!root_) return;
-    pressed_ = root_->hit_test(x, y);
+    Widget* target = root_->hit_test(x, y);
+
+    // 点谁谁拿焦点（可聚焦控件），点空白处清焦点 —— 与两库行为一致
+    if (target != nullptr && target->focusable()) {
+        set_focus(target);
+        target->set_focus_visible(false);      // 鼠标来的焦点不画环（focus-visible 语义）
+    } else if (target == nullptr) {
+        set_focus(nullptr);
+    }
+
+    pressed_ = target;
     if (pressed_ != nullptr) {
         pressed_->set_pressed(true);
         invalidate();
@@ -101,14 +156,38 @@ void Window::on_mouse_up(float x, float y) {
     Widget* const target = pressed_;
     pressed_ = nullptr;
     target->set_pressed(false);
-    if (root_ != nullptr && root_->hit_test(x, y) == target) target->invoke_click();
+    // activate()：可选中控件在这里翻转选中态，再通知回调
+    if (root_ != nullptr && root_->hit_test(x, y) == target) target->activate();
     invalidate();
+}
+
+void Window::on_key_down(Key key, bool shift) {
+    switch (key) {
+        case Key::Tab:
+            focus_step(shift);
+            break;
+        case Key::Space:
+        case Key::Enter:
+            if (focus_ != nullptr) {
+                focus_->set_pressed(true);        // 视觉上模拟一次按下
+                focus_->activate();
+                focus_->set_pressed(false);
+                invalidate();
+            }
+            break;
+        case Key::Escape:
+            set_focus(nullptr);
+            break;
+        default:
+            break;
+    }
 }
 
 void Window::on_close() {
     engine_.quit();
 }
 
+// ---------------------------------------------------------------- 测试钩子 ----
 void Window::inject_mouse(int evt, float x, float y) {
     switch (evt) {
         case 0: on_mouse_move(x, y, false); break;
@@ -118,6 +197,11 @@ void Window::inject_mouse(int evt, float x, float y) {
     }
 }
 
+void Window::inject_key(Key key, bool shift) {
+    on_key_down(key, shift);
+}
+
+// ---------------------------------------------------------------- 离屏 ----
 bool Window::render_offscreen_png(const std::string& path_utf8, int w, int h) {
     if (root_ == nullptr) return false;
     const int width  = w > 0 ? w : static_cast<int>(client_.w);

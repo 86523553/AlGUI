@@ -1,8 +1,8 @@
 // ============================================================================
-//  Linux 后端：Xlib（窗口/消息）+ Cairo（绘制）+ Pango（文本）
+//  Linux 后端：Xlib（窗口/消息/光标）+ Cairo（绘制）+ Pango（文本）
 //
 //  存在的意义不是"支持 Linux"，而是**验证后端抽象是否真的成立**：
-//  这个文件之外的 core / widgets / ABI 一行都没改，公共 algui.h 也没动。
+//  这个文件之外的 core / widgets / ABI 一行都没改，公共 algui.h 也基本没动。
 //
 //  与 Windows 后端的差异（都是后端内部的事，上层不可见）：
 //    * 文本：Pango 直接吃 UTF-8，所以 Linux 后端连边界转换都不需要，
@@ -10,12 +10,18 @@
 //    * 窗口：没有 HWND，用 Xlib Window；**延迟 realize**，
 //      因此 DISPLAY 未设置时无头离屏渲染照样可用
 //    * 双缓冲：窗口表面先把帧画到 image surface，present 时一次性贴到 X 窗口（避免闪烁）
+//
+//  注意：X11 的头文件定义了一批与 C++ 撞名的宏/类型（X.h 的 `None`、XID 的
+//  `Window`/`Cursor`）。所以这里宁可写 `::Window` / `::Cursor`，并且 core 的
+//  枚举值刻意避开 `None` 这个名字。
 // ============================================================================
 #include "backend/backend.h"
 
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <X11/cursorfont.h>
+#include <X11/keysym.h>
 #include <cairo/cairo.h>
 #include <cairo/cairo-xlib.h>
 #include <pango/pangocairo.h>
@@ -38,6 +44,7 @@ struct X11Window {
     ::Window          id = 0;
     Visual*           visual = nullptr;
     WindowCallbacks*  cb = nullptr;
+    ::Cursor          x_cursor = 0;      ///< 当前 X 光标（XID，与 alg::Cursor 无关）
     int               width = 800;
     int               height = 600;
     bool              realized = false;
@@ -120,12 +127,15 @@ public:
     void  fill_rect(const RectF& r, Color c) override;
     void  fill_round_rect(const RectF& r, float radius, Color c) override;
     void  stroke_rect(const RectF& r, Color c, float width) override;
+    void  stroke_round_rect(const RectF& r, float radius, Color c, float width) override;
+    void  fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
+                                   bool horizontal) override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
 
 private:
     bool rebuild();
-    /// 文本只在 (内容 revision, 样式, 可用宽度) 变化时重新交给 Pango 排版
+    /// 文本只在 (内容, 样式, 可用宽度) 变化时重新交给 Pango 排版
     void sync_text(const TextRun& run, float max_width);
 
     X11Window*       window_ = nullptr;
@@ -255,6 +265,35 @@ void CairoSurface::stroke_rect(const RectF& r, Color c, float width) {
     cairo_stroke(cr_);
 }
 
+void CairoSurface::stroke_round_rect(const RectF& r, float radius, Color c, float width) {
+    if (cr_ == nullptr) return;
+    const double w = width > 0.0f ? width : 1.0;
+    apply_color(cr_, c);
+    cairo_set_line_width(cr_, w);
+    // 线宽向外扩张，内缩半个线宽让描边落在矩形内（与 D2D 行为一致）
+    round_rect_path(cr_, r.x + w * 0.5, r.y + w * 0.5, r.w - w, r.h - w, radius);
+    cairo_stroke(cr_);
+}
+
+void CairoSurface::fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
+                                           bool horizontal) {
+    if (cr_ == nullptr) return;
+    cairo_pattern_t* pattern =
+        horizontal ? cairo_pattern_create_linear(r.x, r.y, r.x + r.w, r.y)
+                   : cairo_pattern_create_linear(r.x, r.y, r.x, r.y + r.h);
+    if (pattern == nullptr) return;
+
+    cairo_pattern_add_color_stop_rgba(pattern, 0.0, begin.r / 255.0, begin.g / 255.0,
+                                      begin.b / 255.0, begin.a / 255.0);
+    cairo_pattern_add_color_stop_rgba(pattern, 1.0, end.r / 255.0, end.g / 255.0,
+                                      end.b / 255.0, end.a / 255.0);
+
+    round_rect_path(cr_, r.x, r.y, r.w, r.h, radius);
+    cairo_set_source(cr_, pattern);
+    cairo_fill(cr_);
+    cairo_pattern_destroy(pattern);
+}
+
 void CairoSurface::sync_text(const TextRun& run, float max_width) {
     if (layout_ == nullptr || run.text == nullptr || run.style == nullptr) return;
 
@@ -353,6 +392,7 @@ public:
     void destroy_window(void* native) override;
     void show_window(void* native) override;
     void invalidate(void* native) override;
+    void set_cursor(void* native, int cursor) override;
     SizeF client_size(void* native) override;
 
     int  run() override;
@@ -368,6 +408,7 @@ private:
     Atom     wm_delete_ = 0;
     Atom     utf8_string_ = 0;
     Atom     net_wm_name_ = 0;
+    ::Cursor cursors_[3]{};          ///< Arrow / Hand / Text
     std::vector<std::unique_ptr<X11Window>> windows_;
     bool     quit_ = false;
 };
@@ -380,6 +421,10 @@ bool X11Platform::init(std::string& err) {
         wm_delete_ = XInternAtom(display_, "WM_DELETE_WINDOW", False);
         utf8_string_ = XInternAtom(display_, "UTF8_STRING", False);
         net_wm_name_ = XInternAtom(display_, "_NET_WM_NAME", False);
+        // 光标表：与 alg::Cursor 的顺序一致（Arrow / Hand / Text）
+        cursors_[0] = XCreateFontCursor(display_, XC_left_ptr);
+        cursors_[1] = XCreateFontCursor(display_, XC_hand2);
+        cursors_[2] = XCreateFontCursor(display_, XC_xterm);
     } else {
         err = "无 X display（DISPLAY 未设置）：仅离屏渲染可用";
     }
@@ -423,8 +468,9 @@ bool X11Platform::realize(X11Window& w, std::string& err) {
     }
     XSelectInput(display_, w.id,
                  ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
-                 PointerMotionMask | EnterWindowMask | LeaveWindowMask);
+                 PointerMotionMask | EnterWindowMask | LeaveWindowMask | KeyPressMask);
     XSetWMProtocols(display_, w.id, &wm_delete_, 1);
+    if (cursors_[0] != 0) XDefineCursor(display_, w.id, cursors_[0]);
     w.realized = true;
     return true;
 }
@@ -461,7 +507,17 @@ void X11Platform::show_window(void* native) {
 void X11Platform::invalidate(void* native) {
     auto* w = static_cast<X11Window*>(native);
     if (w == nullptr || !w->realized) return;
-    XClearArea(w->display, w->id, 0, 0, 0, 0, True);   // exposures=True → 触发 Expose → on_paint
+    XClearArea(w->display, w->id, 0, 0, 0, 0, True);   // exposures=True -> 触发 Expose -> on_paint
+}
+
+void X11Platform::set_cursor(void* native, int cursor) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr || !w->realized || w->display == nullptr) return;
+    const int index = (cursor >= 0 && cursor <= 2) ? cursor : 0;
+    if (cursors_[index] == 0) return;
+    w->x_cursor = cursors_[index];
+    XDefineCursor(w->display, w->id, w->x_cursor);
+    XFlush(w->display);
 }
 
 SizeF X11Platform::client_size(void* native) {
@@ -502,6 +558,28 @@ void X11Platform::dispatch(XEvent& ev) {
                 if (ev.xbutton.button == Button1 && w.cb != nullptr) {
                     w.cb->on_mouse_up(static_cast<float>(ev.xbutton.x),
                                       static_cast<float>(ev.xbutton.y));
+                }
+                break;
+            case KeyPress:
+                if (w.cb != nullptr) {
+                    const KeySym keysym = XLookupKeysym(&ev.xkey, 0);
+                    Key key = Key::Unknown;
+                    switch (keysym) {
+                        case XK_Tab:      key = Key::Tab; break;
+                        case XK_space:    key = Key::Space; break;
+                        case XK_Return:
+                        case XK_KP_Enter: key = Key::Enter; break;
+                        case XK_Escape:   key = Key::Escape; break;
+                        case XK_Left:     key = Key::Left; break;
+                        case XK_Right:    key = Key::Right; break;
+                        case XK_Up:       key = Key::Up; break;
+                        case XK_Down:     key = Key::Down; break;
+                        default: break;
+                    }
+                    if (key != Key::Unknown) {
+                        const bool shift = (ev.xkey.state & ShiftMask) != 0;
+                        w.cb->on_key_down(key, shift);
+                    }
                 }
                 break;
             case ClientMessage:
@@ -546,7 +624,7 @@ uint32_t X11Platform::thread_id() const {
     return 0;                               // TODO(v0.2): pthread_self()
 }
 
-} // namespace alg
+} // namespace
 
 namespace alg {
 

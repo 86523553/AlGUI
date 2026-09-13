@@ -9,6 +9,7 @@
 #pragma once
 
 #include "core/engine.h"
+#include "core/types.h"
 #include "core/widget.h"
 
 namespace alg {
@@ -28,15 +29,45 @@ public:
     void paint(Canvas& c) override;
 };
 
-/// 按钮：圆角背景 + 居中文本 + hover/pressed 状态 + 点击回调
+/// 按钮按状态调色板。
+/// 对照 ExDUIR 的 BUTTONEX_PROP_* / XCGUI 的五态图：
+/// 这里用"颜色 + 几何"表达同样的能力，不依赖图片素材。
+struct ButtonTheme {
+    Color bg[state_index(WidgetState::Count)]{};      ///< 背景，按状态索引
+    Color border[state_index(WidgetState::Count)]{};  ///< 边框
+    Color text[state_index(WidgetState::Count)]{};    ///< 文本
+
+    float radius = 6.0f;
+    float border_width = 0.0f;
+
+    /// alpha 均 > 0 时启用渐变背景（覆盖 bg[state]，再按状态叠半透明反馈色）
+    Color gradient_begin{0, 0, 0, 0};
+    Color gradient_end{0, 0, 0, 0};
+    bool  gradient_horizontal = false;
+
+    float press_offset_x = 0.0f;   ///< 按下时内容偏移（按下手感）
+    float press_offset_y = 1.0f;
+    float text_padding_x = 10.0f;  ///< 文本左右内边距
+};
+
+/// 默认按钮主题（深色系）。alg_button_get_default_theme 会把它导出给调用方改
+ButtonTheme default_button_theme();
+
+/// 按钮：状态调色板 + 圆角/边框/渐变 + 选中态 + 焦点环 + 点击回调
 class Button final : public Widget {
 public:
     explicit Button(Engine& e);
+
     void paint(Canvas& c) override;
     bool interactive() const noexcept override { return true; }
 
+    ButtonTheme&       theme() noexcept { return theme_; }
+    const ButtonTheme& theme() const noexcept { return theme_; }
+    void set_theme(const ButtonTheme& t) { theme_ = t; }
+
 private:
-    float radius_ = 6.0f;
+    ButtonTheme theme_{};
+    bool owns_checked_ = false;   ///< 保留位：将来支持三态按钮用
 };
 
 } // namespace alg
