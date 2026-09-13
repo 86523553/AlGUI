@@ -76,10 +76,18 @@ algui_demo --window-selftest  exit 0   20/20 像素采样通过，脏区重绘 ~
 顺带把 `ALGUI_BUILD_DECL=OFF` 也编了一遍并跑通（`build\nodecl`，两种配置都无警告）：
 关掉声明式层时 demo 的第五排与编辑框那一排的配置改走 C++ API，"那个开关真能关"现在是真的。
 
-**Linux（用户服务器，Ubuntu 20.04 / GCC 9）**：由 `tools/dev/linux_build.sh` 一键跑完。
-**v0.6 那一轮跑过并全过**（当时是 3 个测试 + 无头 PNG + Xvfb 窗口检查）；
-**v0.7 这一轮没有跑**（服务器凭据不在环境变量里，见 §8），
-所以 `src/backend/x11_cairo/linux_backend.cpp` 的新字符通路只经过人眼审查 —— 下次务必先跑一次。
+**Linux（用户服务器，Ubuntu 20.04 / GCC 9）**：由 `tools/dev/linux_build.sh` 一键跑完 —— 本轮实测
+
+```
+五个测试全过（json / decl / document / edit_box；无头那次打印"X11 真按键路径：跳过"）
+无头自检 → algui_selftest.png；png_probe 11 项像素断言全过（含编辑框光标/聚焦边框/密码框底色）
+Xvfb 真实窗口：背景色 425,484 命中 + 6 个素材色（含编辑框密码框底色）→ X11_WINDOW_PAINTED_OK
+Xvfb 下再跑 algui_edit_box_test：真 X11 按键（XSendEvent）→ 字符进焦点控件、Shift/空格/退格/Home 全对
+末行 LINUX_BUILD_DONE
+```
+
+顺带在 Linux 侧抓到并修掉一个活了两个版本的 bug：**X11 上退出程序会崩在退出上**
+（`quit()` 发的 ClientMessage 没设 format → BadValue → Xlib 默认处理器终止进程）。详见 §4 第 16 条。
 
 **提交序列（本轮会话）**
 
@@ -236,6 +244,21 @@ XCGUI 是 80 个硬编码 setter）。
     都按开关走，两种配置都编得过、两个 demo 模式都过（顺带发现：`--window-selftest` 里
     声明式那一排的采样在 OFF 配置下本来就会失败）。
 
+### v0.7 Linux 侧（终于跑了一次，抓到两个）
+
+16. **X11 上正常退出会崩在退出上**：`X11Platform::quit()` 发的 `ClientMessage` **没设 `format`**，
+    而 ClientMessage 的 format 只能是 8/16/32 —— 0 被判 `BadValue`，Xlib 默认错误处理器
+    **直接终止进程**。活了两个版本没被发现，因为窗口一直是被 kill 掉的：**没有人走过退出路径**。
+    触发它的是新测试：它发一条 `WM_DELETE_WINDOW` 让真消息循环自然退出，于是 `alg_quit()`
+    第一次真的被执行到。修法：删掉那条 `XSendEvent`（它按规范也唤不醒任何东西：
+    NoEventMask 的事件只送给创建该窗口的客户端，而 root 是服务器创建的），只 `XSync`。
+    排查手法值得记：写了个 30 行的独立探针（`XSendEvent` + 自定义错误处理器不退出）
+    把三种写法逐个试出来 —— 比在库里猜快得多。
+17. `alg_window_native_handle()` 在 X11 上给的是**后端内部对象指针，不是 XID**（Windows 上确实是
+    HWND）。测试里要用真 XID 时踩到了（`X_SendEvent` 报 `BadWindow`，id 是 0x9d14b600 这种指针值），
+    最后用 `XQueryTree` 在 root 的子窗口里按尺寸认领自己那个窗口绕过去。要做 X11 互操作
+    （IME 候选窗定位、WM 属性）得先把这个口子补成真 XID —— 已经写进 §7.2 与公共头注释。
+
 ### 过程教训（工具/环境）
 
 * **不要用 PowerShell 重定向改源码**（会把 UTF-8 写成 GBK、丢掉换行）。用 edit/write 工具；
@@ -297,27 +320,13 @@ XCGUI 是 80 个硬编码 setter）。
 
 ## 7. 下一步（按优先级）
 
-### 7.1 先跑一次 Linux（上一轮的欠账）
-
-v0.7 的 X11 字符通路（`XLookupString` → 码点 → UTF-8）**只经过人眼审查，没编译过**。
-环境变量（`ALGUI_SSH_*`）这一轮不在环境里；拿到凭据后第一件事就是跑 §8 的 Linux 流程，
-重点看三处：`linux_backend.cpp` 能不能编过、`algui_edit_box_test` 的字符簇断言在 GCC 下全过、
-`linux_build.sh` 里新加的编辑框像素探针（光标 `40,594=FF5C5C` / 聚焦边框 `28,594=FFB020` /
-密码框底 `490,594=6E4A2E`）通过。
-
-### 7.2 编辑框的下一步（用户点名的能力已经能用，这些是自然延伸）
+### 7.1 编辑框的延伸（用户点名的能力已经能用）
 
 * **选区 + 剪贴板 + 撤销**：选区是光标模型的自然扩展（`anchor` + `caret`），但要用到
-  `Ctrl+C/V/X/A` —— 需要给 `ALG_WE_KEY_DOWN` 补 ctrl（`info->ctrl` 已经有了，只是
-  `alg_window_inject_key` 的注入钩子还没有 ctrl 参数），以及平台剪贴板（Win32 `Clipboard`、
-  X11 `CLIPBOARD` selection）—— 后者是**后端能力**，该进 `Platform` 接口。
-* **X11 输入法（XIC）**：`XOpenIM/XCreateIC` + `XFilterEvent` + `XNSpotLocation`（候选窗位置）——
-  光标矩形已经在 `edit_paint` 里算出来了（`caret_x`/`inner`），把它暴露成一个查询就能用。
-  前置条件：`alg_window_native_handle()` 在 X11 上现在返回的是**后端内部对象指针，不是 XID**
-  （Windows 上确实是 HWND）。要做 X11 互操作得先把那个口子改成真 XID，
-  顺带处理"延迟 realize"——窗口 id 在 `alg_window_show` 之前是 0。
-  本轮测试是用 `XQueryTree` 在 root 的子窗口里按尺寸认领自己那个窗口绕过去的（见测试注释）。
-* 多行 + 换行、`Enter` 提交回调、`Tab` 在编辑框内的语义（现在放行给焦点导航）。
+  `Ctrl+C/V/X/A` —— 需要给注入钩子补 ctrl（事件里的 `info->ctrl` 已经有了），
+  以及平台剪贴板（Win32 `Clipboard`、X11 `CLIPBOARD` selection）—— 后者是**后端能力**，
+  该进 `Platform` 接口。
+* **多行 + 换行、`Enter` 提交回调、Tab 在编辑框内的语义**（现在放行给焦点导航）。
 
 ### 7.3 其他
 
@@ -354,15 +363,19 @@ Linux 验证（服务器，用户提供）：
 
 ```powershell
 # 凭据走环境变量，不落盘：ALGUI_SSH_HOST / ALGUI_SSH_PORT / ALGUI_SSH_USER / ALGUI_SSH_PW
-# 地址 61.164.252.245:12552，root；密码由用户提供（记得用 setx ALGUI_SSH_PW 持久化 ——
-# v0.7 这一轮就是因为没有它才没跑成 Linux）
+# 地址 61.164.252.245:12552，root；密码由用户提供（本轮用户在对话里给了，所以这一轮跑成了；
+# 它没落盘 —— 想省事可以 setx ALGUI_SSH_PW "…" 持久化到用户环境）
 cd F:\dui\AlGUI
 git archive --format=tar.gz -o F:\dui\_remote\algui_src.tar.gz --prefix=AlGUI/ HEAD
 python tools\dev\remote.py put F:\dui\_remote\algui_src.tar.gz /root/algui_src.tar.gz
 python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && tar xzf /root/algui_src.tar.gz -C /root/algui && bash /root/algui/AlGUI/tools/dev/linux_build.sh /root/algui/AlGUI 2>&1 | grep -v 'time stamp' | tail -40"
 ```
 
-服务器上：cmake 3.16、cairo 1.16、pangocairo 1.44.7、x11 1.6.9、xvfb、CJK/emoji 字体都在；
+> `git archive` 打的是 **HEAD**：改了代码要先提交再打包，否则服务器上跑的还是上一版
+> （想先验证再提交，就 `git commit --amend` 收尾，别让"验证过的版本"和 HEAD 不一致）。
+
+服务器上：cmake 3.16、cairo 1.16、pangocairo 1.44.7、x11 1.6.9、xvfb、xwd、CJK/emoji 字体都在；
+**没有 xdotool**（所以"真按键"那条测试用 `XSendEvent`，不依赖额外安装）；
 `proxy-service`（Go 代理池，内网 8081 / 公网 12555）**与本项目无关，别碰**。
 
 产物：`build/Release/algui.lib`、`algui_demo.exe`、`algui_*_test.exe`、`algui_selftest.png`、
@@ -383,3 +396,7 @@ python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && t
 | 验证矩阵（五个测试各断言什么） | §九 |
 | vendor 出处、授权、三处跨平台修复 | `third_party/krnln/README.md` |
 | 本轮会话的来龙去脉 | 本文档 |
+
+> 本轮（v0.7）两个平台都跑绿了：Windows 五个测试 + 两个 demo 自检，Linux 走
+> `tools/dev/linux_build.sh` 全流程（含 Xvfb 真窗口与真 X11 按键）。改完代码**两边都跑一遍**
+> 再写"已完成"——这轮 Linux 就是靠真跑一次才抓到"退出时崩在退出上"那个活了两个版本的 bug。

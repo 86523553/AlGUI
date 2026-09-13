@@ -157,16 +157,19 @@ bash tools/dev/install_deps_ubuntu.sh        # apt 安装 cairo/pango/X11/字体
 bash tools/dev/linux_build.sh /path/to/AlGUI # 构建 + 全流程验证
 ```
 
-`linux_build.sh` 做四件事：
+`linux_build.sh` 做五件事：
 
 1. CMake + make 构建（含 C 编译器的 ABI 头断言，与 Windows 侧同样的规则 1）
-2. **无头自检**：`DISPLAY` 未设置也能离屏渲染出 PNG —— Linux 平台层的窗口是**延迟 realize** 的
-3. **离屏 PNG 像素断言**：同一组期望值在 Windows 侧也跑一遍（见第八章），
-   其中包含图像层的九宫格角/边/心、五态图正常格与悬停格
-4. **X11 窗口像素校验**：Xvfb 里跑窗口模式，然后从 X 服务器侧用 `xwd` 抓 root 窗口原始像素，
-   数背景色（实测 **357,092** 个命中）**以及各素材色**的像素数 → `X11_WINDOW_PAINTED_OK`。
-   这一步刻意不依赖程序自报成功：**cairo 的 xlib surface 创建失败是静默的**，
-   只有从 X 服务器一侧看像素才能证明窗口路径真的通了
+2. **五个测试全跑**（与 Windows 侧同一份代码、同一组断言；GCC 9 是第二道门槛）
+3. **无头自检**：`DISPLAY` 未设置也能离屏渲染出 PNG —— Linux 平台层的窗口是**延迟 realize** 的
+4. **离屏 PNG 像素断言**：同一组期望值在 Windows 侧也跑一遍（见第九章），
+   其中包含图像层的九宫格角/边/心、五态图正常格与悬停格，以及编辑框的光标/聚焦边框/底色
+5. **X11 真实窗口路径**：Xvfb 里跑窗口模式，从 X 服务器侧用 `xwd` 抓 root 窗口原始像素，
+   数背景色（实测 **425,484** 个命中）**以及各素材色**（含编辑框密码框的底色）的像素数
+   → `X11_WINDOW_PAINTED_OK`。这一步刻意不依赖程序自报成功：
+   **cairo 的 xlib surface 创建失败是静默的**，只有从 X 服务器一侧看像素才能证明窗口路径真的通了。
+   同一个 Xvfb 会话里再跑一遍 `algui_edit_box_test`：这一次有 DISPLAY，
+   会多跑"**真 X11 按键事件**（`XSendEvent`）→ 平台层 → 焦点控件"那一段
 
 ### 两个后端的差异（都在后端内部，上层不可见）
 
@@ -194,6 +197,17 @@ Linux 首次出图时，**按钮上显示的是标签的文字**。原因：Linu
 修复：缓存键加入内容哈希（与 D2D 后端一致）。
 
 教训：**"版本号"只在单个对象内有意义，不能当全局身份用。**
+
+第二个（v0.7 抓到的）：**在 X11 上退出程序会崩在退出上**。`X11Platform::quit()` 往 root
+发了一条 `ClientMessage` 想"捅醒"消息循环，但**没设 `format`** —— ClientMessage 的 format
+只能是 8/16/32，0 会被 X 服务器判 `BadValue`，而 Xlib 的默认错误处理器**直接终止进程**。
+这个 bug 活了两个版本没被发现，因为窗口一直是**被 kill 掉**的：没人走过正常退出。
+触发它的是新加的编辑框测试 —— 它发了一条 `WM_DELETE_WINDOW` 让真消息循环自然退出，
+于是"退出"这条路径第一次被真的执行到。
+
+教训：**没有测试跑的代码路径等于没有代码**（尤其是"退出/清理"这种平时看不见的路径）。
+顺带把那条根本唤不醒任何人的 `XSendEvent` 也删了（NoEventMask 的事件按规范只送给创建该窗口的
+客户端，而 root 是服务器创建的）。
 
 ---
 
@@ -491,7 +505,7 @@ void* state_of(alg_widget* w, uint32_t magic) {
 | `algui_json_smoke` | 23 项 | vendored krnln::json 能不能用：数值语义（超长整数走 unlnum、高精度小数不丢）、异常语义、键序 = 插入序 |
 | `algui_decl_test` | 44 项 | 样式表：选择器、特异性、同分顺序、伪类槽、变量（先用后定义 / fallback / 缺失报错）、颜色与单位、以及"不支持的必须报出来" |
 | `algui_document_test` | 21 项 | 声明式层端到端：JSON → 控件树 → 样式；内联优先级、换肤幂等、看不懂就报错 |
-| `algui_edit_box_test` | 55 项 | **字符输入通路 + 编辑框**：字符只进焦点控件、焦点事件、字符簇光标（组合音标/ZWJ/肤色/旗帜/emoji）、退格删除、Home/End、最大长度按簇截断、只读、密码掩码不破坏真值、闪烁相位、JSON+CSS 直接配好编辑框；Windows 上还跑一次**真消息循环 + `WM_CHAR`（含代理对）** |
+| `algui_edit_box_test` | 55 项 | **字符输入通路 + 编辑框**：字符只进焦点控件、焦点事件、字符簇光标（组合音标/ZWJ/肤色/旗帜/emoji）、退格删除、Home/End、最大长度按簇截断、只读、密码掩码不破坏真值、闪烁相位、JSON+CSS 直接配好编辑框；Windows 上再跑一次**真消息循环 + `WM_CHAR`（含代理对）**，Linux（有 DISPLAY 时）跑一次**真 X11 按键事件**（`XSendEvent`：字符/Shift/空格/退格/Home） |
 | `algui_demo --selftest` | 退出码 | 完整链路：ABI → 控件树 → 命中测试 → 状态裁决 → 调色板 → 图片解码/九宫格 → 文本排版 → 绘制 → 回读 → PNG |
 | `algui_demo --window-selftest` | 20 采样 | **窗口路径**：自己开窗、抓客户区像素、逐点比对（含编辑框的光标/聚焦边框/底色） |
 
