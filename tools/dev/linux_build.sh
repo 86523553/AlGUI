@@ -68,6 +68,14 @@ if command -v Xvfb >/dev/null 2>&1 && command -v xwd >/dev/null 2>&1; then
   xwd -root -silent -out /tmp/algui_root.xwd
   python3 "${SRC_DIR}/tools/dev/x11_window_check.py" /tmp/algui_root.xwd
   kill $APP_PID 2>/dev/null || true
+  wait $APP_PID 2>/dev/null || true
+
+  # 编辑框测试再跑一遍：这一次有 DISPLAY，会多跑"真 X11 按键事件 → 焦点控件"那一段
+  # （没有 DISPLAY 时它打印"跳过"，不当失败）。
+  # 放在 xwd 抓图**之后**：它会把自己的窗口映射到屏幕上，会盖住 demo 的窗口、影响像素计数。
+  echo "=== Xvfb 下的真 X11 按键路径 ==="
+  "$BUILD_DIR/algui_edit_box_test"
+
   kill $XVFB_PID 2>/dev/null || true
   wait $APP_PID 2>/dev/null || true
 else

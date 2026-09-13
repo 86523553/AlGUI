@@ -131,7 +131,10 @@ ALG_API int         ALG_CALL alg_window_render_to_png(alg_window* window, const 
                                                      int32_t width, int32_t height);
 /* 测试钩子：注入鼠标事件，evt: 0=move 1=down 2=up（用于无头自检） */
 ALG_API void        ALG_CALL alg_window_inject_mouse(alg_window* window, int32_t evt, float x, float y);
-/* 平台原生窗口句柄（Windows: HWND；Linux: X11 Window）。仅用于与平台 API 互操作 */
+/* 平台原生窗口句柄（Windows: HWND；Linux: **后端内部的窗口对象指针，还不是 XID**）。
+   仅用于与平台 API 互操作，跨平台代码不要依赖它的具体形态。
+   已知缺口：X11 侧要给输入法候选窗定位/设置 WM 属性时需要真 XID，那一步等 XIC 一起做，
+   所以现在 Linux 上这个返回值只在后端内部有意义（测试里是用 XQueryTree 认领自己那个窗口的）。 */
 ALG_API void*       ALG_CALL alg_window_native_handle(alg_window* window);
 
 /* ---- 控件 -------------------------------------------------------------- */

@@ -33,6 +33,10 @@
 // 只有最后那段"真后端路径"需要它：往窗口发 WM_CHAR，验证平台层到控件的整条链路。
 // 测试程序可以用平台头（库本身不行 —— 那才是"后端只在 src/backend/"这条规则的边界）。
 #  include <windows.h>
+#elif defined(__linux__)
+// 同理：用 XSendEvent 往自己的窗口发真 X11 按键事件
+#  include <X11/Xlib.h>
+#  include <X11/keysym.h>
 #endif
 
 namespace {
@@ -98,6 +102,73 @@ std::string text_of(alg_widget* widget) {
     const char* text = widget != nullptr ? alg_widget_get_text(widget) : nullptr;
     return text != nullptr ? std::string(text) : std::string();
 }
+
+#if defined(__linux__)
+/// 往自己的窗口里发一条**真 X11 按键事件**（XSendEvent）。
+/// 为什么这样而不是 xdotool/XTEST：不需要在目标机上装任何东西（libX11 本来就在链），
+/// 事件也走完全相同的通道（XNextEvent → dispatch → 平台层 → core → 焦点控件）。
+/// 注意：XLookupString 是按 keycode + 修饰键查**服务器键盘映射**得到 keysym 的，
+/// 所以只能发键盘映射里真有的键（ASCII 与功能键）；0x01000000 起的 Unicode 键区没有键位，
+/// 这条测试覆盖不到（那一段只有人眼审查 + Windows 侧 WM_CHAR 的代理对测试作参照）。
+void send_keysym(Display* display, Window window, KeySym keysym, unsigned state) {
+    const KeyCode code = XKeysymToKeycode(display, keysym);
+    if (code == 0) return;                       // 键盘映射里没有这个键：跳过，不当成失败
+    XKeyEvent key{};
+    key.type = KeyPress;
+    key.display = display;
+    key.window = window;
+    key.root = DefaultRootWindow(display);
+    key.subwindow = None;
+    key.time = CurrentTime;
+    key.x = 1;
+    key.y = 1;
+    key.x_root = 1;
+    key.y_root = 1;
+    key.same_screen = True;
+    key.keycode = code;
+    key.state = state;
+    XSendEvent(display, window, False, KeyPressMask, reinterpret_cast<XEvent*>(&key));
+    XFlush(display);
+}
+
+/// 从 X 服务器侧找到自己刚显示出来的那个窗口。
+/// 为什么要绕这一下：`alg_window_native_handle()` 在 X11 上目前返回的是**后端内部对象指针**，
+/// 不是 XID（Windows 上它确实是 HWND）。要给 X11 侧做互操作（输入法候选窗定位、
+/// 设置 WM 属性…）得先把这个口子补成真 XID，那是独立一步 —— 这里用"root 的子窗口里
+/// 尺寸对得上的那个"先认领自己，找不到就跳过，不当失败。
+Window find_own_window(Display* display, int width, int height) {
+    ::Window root = DefaultRootWindow(display);
+    ::Window parent = 0;
+    ::Window* children = nullptr;
+    unsigned count = 0;
+    if (XQueryTree(display, root, &root, &parent, &children, &count) == 0) return 0;
+    Window found = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        XWindowAttributes attributes{};
+        if (XGetWindowAttributes(display, children[i], &attributes) == 0) continue;
+        if (attributes.map_state != IsViewable) continue;
+        if (attributes.width == width && attributes.height == height) {
+            found = children[i];
+            break;
+        }
+    }
+    if (children != nullptr) XFree(children);
+    return found;
+}
+
+/// 队列最后放一条 WM_DELETE_WINDOW：消息循环处理完前面那些键就退出（X 事件是 FIFO）
+void send_close(Display* display, Window window) {
+    const Atom wm_delete = XInternAtom(display, "WM_DELETE_WINDOW", False);
+    XEvent event{};
+    event.type = ClientMessage;
+    event.xclient.window = window;
+    event.xclient.message_type = wm_delete;
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = static_cast<long>(wm_delete);
+    XSendEvent(display, window, False, NoEventMask, &event);
+    XFlush(display);
+}
+#endif
 
 // 常用的几个"一个字符"（都是**一个字符簇**，但字节数各不相同）：
 constexpr const char* kCombining = "a\xCC\x81";                  // a + U+0301 组合尖音符
@@ -452,6 +523,46 @@ int run_checks() {
         check(ws_box != nullptr && algui_edit_box_length(ws_box) == 2,
               "按字符簇算长度 = 2（A 与 😀）",
               std::to_string(algui_edit_box_length(ws_box)));
+    }
+#endif
+
+    // ---- 13) 真后端路径（仅 Linux）：真 X11 按键事件 → 平台层 → 焦点控件 ----
+    // 与上面 Windows 那段对称：字符输入的真源头在平台层，只测公共注入入口等于没测它。
+    // 这一段覆盖：可打印字符（XLookupString 的 keysym → 码点 → UTF-8）、Shift 生效、
+    // 空格"既是键又是字符"的两条事件、退格/Home 走 KeyDown。
+#if defined(__linux__)
+    {
+        alg_widget* x11_box = alg_widget_create_ex(root, ALGUI_CLASS_EDIT_BOX, &echo_rect);
+        if (x11_box != nullptr) {
+            const alg_rect x11_rect{10.0f, 220.0f, 260.0f, 36.0f};
+            alg_widget_set_bounds(x11_box, &x11_rect);
+        }
+        algui_edit_box_focus(x11_box);
+        alg_window_show(window);                       // X11 是延迟 realize：先显示才有窗口 id
+        Display* display = XOpenDisplay(nullptr);
+        const Window x11_window =
+            display != nullptr ? find_own_window(display, 640, 480) : 0;
+        if (display == nullptr || x11_window == 0) {
+            std::printf("[edit] X11 真按键路径：跳过（没有 X display 或没找到自己的窗口）\n");
+        } else {
+            send_keysym(display, x11_window, XK_a, 0);                  // 'a'
+            send_keysym(display, x11_window, XK_b, ShiftMask);          // 'B'（Shift 必须生效）
+            send_keysym(display, x11_window, XK_space, 0);              // 空格：键 + 字符两条
+            send_keysym(display, x11_window, XK_1, 0);                  // '1'
+            send_keysym(display, x11_window, XK_BackSpace, 0);          // 删掉 '1'
+            send_keysym(display, x11_window, XK_Home, 0);               // 光标回开头
+            send_close(display, x11_window);                            // 让消息循环退出
+
+            const int rc = alg_run(engine);            // 真消息循环：XNextEvent → dispatch
+            const std::string got = text_of(x11_box);
+            check(rc == 0 && got == "aB ",
+                  "X11 按键：字符进焦点控件、Shift 生效、退格删除", got);
+            check(algui_edit_box_caret(x11_box) == 0 && algui_edit_box_length(x11_box) == 3,
+                  "X11 按键：Home 把光标移到开头，长度按字符簇 = 3",
+                  std::to_string(algui_edit_box_caret(x11_box)) + "/" +
+                      std::to_string(algui_edit_box_length(x11_box)));
+            XCloseDisplay(display);
+        }
     }
 #endif
 

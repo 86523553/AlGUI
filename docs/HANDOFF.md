@@ -313,6 +313,10 @@ v0.7 的 X11 字符通路（`XLookupString` → 码点 → UTF-8）**只经过�
   X11 `CLIPBOARD` selection）—— 后者是**后端能力**，该进 `Platform` 接口。
 * **X11 输入法（XIC）**：`XOpenIM/XCreateIC` + `XFilterEvent` + `XNSpotLocation`（候选窗位置）——
   光标矩形已经在 `edit_paint` 里算出来了（`caret_x`/`inner`），把它暴露成一个查询就能用。
+  前置条件：`alg_window_native_handle()` 在 X11 上现在返回的是**后端内部对象指针，不是 XID**
+  （Windows 上确实是 HWND）。要做 X11 互操作得先把那个口子改成真 XID，
+  顺带处理"延迟 realize"——窗口 id 在 `alg_window_show` 之前是 0。
+  本轮测试是用 `XQueryTree` 在 root 的子窗口里按尺寸认领自己那个窗口绕过去的（见测试注释）。
 * 多行 + 换行、`Enter` 提交回调、`Tab` 在编辑框内的语义（现在放行给焦点导航）。
 
 ### 7.3 其他

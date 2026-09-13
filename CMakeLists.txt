@@ -139,6 +139,11 @@ target_link_libraries(algui_json_smoke PRIVATE krnln_json)
 add_executable(algui_edit_box_test tests/extras/edit_box_test.cpp)
 target_include_directories(algui_edit_box_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(algui_edit_box_test PRIVATE algui)
+if(UNIX)
+  # 测试里有一段用 XSendEvent 发真 X11 按键事件（覆盖平台层的字符通路），所以要 X11 头与库
+  target_include_directories(algui_edit_box_test PRIVATE ${X11_INCLUDE_DIRS})
+  target_link_libraries(algui_edit_box_test PRIVATE ${X11_LIBRARIES})
+endif()
 if(ALGUI_BUILD_DECL)
   # 带上声明式层的那一段断言：JSON + CSS 能不能直接生成并配置编辑框
   target_compile_definitions(algui_edit_box_test PRIVATE ALGUI_EDIT_TEST_HAS_DECL=1)

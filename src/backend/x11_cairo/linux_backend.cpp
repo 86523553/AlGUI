@@ -1004,14 +1004,19 @@ int X11Platform::run() {
 
 void X11Platform::quit() {
     quit_ = true;
-    if (display_ != nullptr) {
-        // 唤醒可能正阻塞在 select 上的循环
-        XEvent ev{};
-        ev.type = ClientMessage;
-        ev.xclient.window = DefaultRootWindow(display_);
-        XSendEvent(display_, DefaultRootWindow(display_), False, NoEventMask, &ev);
-        XFlush(display_);
-    }
+    // 退出**不需要**再往 X 连接里塞事件：消息循环每处理完一批事件、以及每次 select 超时都会
+    // 检查 quit_，而同线程调用是唯一被允许的用法（algui.h 写明"所有 UI 调用必须在创建引擎的
+    // 那个线程上"）。
+    //
+    // 这里原先发一条 ClientMessage 想"捅醒"可能阻塞在 select 上的循环，但那个写法有两个问题
+    // （v0.7 的编辑框测试第一次真的去跑 alg_quit 才暴露出来）：
+    //   1. **没设 format** —— ClientMessage 的 format 只能是 8/16/32，0 会被 X 服务器判
+    //      BadValue，而 Xlib 默认错误处理器直接终止进程：表现就是"退出程序时崩在退出上"。
+    //      以前没人发现，是因为窗口都是被 kill 掉的、从来没走过正常退出。
+    //   2. 就算补上 format，NoEventMask 的事件按规范只送给**创建该窗口的客户端**
+    //      （root window 是服务器创建的）→ 到不了我们自己的连接，唤醒不了任何东西。
+    // 所以整段删掉，只把已有请求刷出去。跨线程退出本项目不支持（不要悄悄支持）。
+    if (display_ != nullptr) XSync(display_, False);
 }
 
 uint32_t X11Platform::thread_id() const {
