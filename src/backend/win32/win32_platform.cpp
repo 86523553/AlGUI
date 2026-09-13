@@ -1,8 +1,8 @@
 // ============================================================================
-//  Win32 平台后端：窗口类注册 / 子类化消息泵 / 鼠标 / 键盘 / 光标 / DPI / COM
+//  Win32 平台后端：窗口类注册 / 子类化消息泵 / 鼠标 / 键盘 / 光标 / 帧调度 / DPI
 //
-//  只做"平台"这一件事：不碰绘制、不认识 D2D。core 的 Window 通过
-//  WindowCallbacks 拿到事件，因此这个文件反过来也不依赖 core。
+//  职责边界：只做"把原生消息翻译成归一化 Event"，以及窗口生命周期。
+//  它不认识 core 的控件，也不认识 D2D —— 它是窗口和消息的唯一入口与出口。
 //
 //  子类化（SetWindowSubclass）而不是另造窗口过程：与 ExDUIR 同思路，
 //  好处是可以与别人共存、可以安全链式传递 DefSubclassProc。
@@ -16,6 +16,7 @@
 
 #include <string>
 #include <string_view>
+#include <unordered_map>
 
 // 启用 comctl32 v6：SetWindowSubclass / TrackMouseEvent 等行为的现代实现
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' " \
@@ -26,6 +27,15 @@ namespace {
 
 constexpr wchar_t kWindowClassName[] = L"AlGUI.Window.v1";
 constexpr wchar_t kCursorProp[] = L"AlGUI.WantCursor";
+constexpr UINT_PTR kFrameTimerId = 1;
+
+/// 窗口级的帧调度状态（一次一帧：触发后由 core 决定是否续帧）
+struct FrameState {
+    float delay_ms = 16.0f;
+    bool  pending = false;
+};
+
+std::unordered_map<HWND, FrameState> g_frames;
 
 /// 归一化按键：VK_* → alg::Key（core 只认归一化后的键）
 Key map_vk(WPARAM vk) {
@@ -73,25 +83,33 @@ void enable_per_monitor_dpi() {
     if (user32 == nullptr) return;
     const auto fn = reinterpret_cast<SetPdaFn>(::GetProcAddress(user32, "SetProcessDpiAwarenessContext"));
     if (fn != nullptr) {
-        fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);   // 需要 WINVER >= Win10（已在 CMake 里抬高）
+        fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+}
+
+void post(WindowCallbacks* cb, const Event& ev) {
+    if (cb != nullptr) cb->on_event(ev);
 }
 
 LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                     UINT_PTR subclass_id, DWORD_PTR ref_data) {
     auto* cb = reinterpret_cast<WindowCallbacks*>(ref_data);
     if (cb != nullptr) {
+        Event ev;
         switch (msg) {
             case WM_ERASEBKGND:
                 return 1;                                  // 全自绘，禁止系统擦背景（防闪烁）
             case WM_PAINT:
-                cb->on_paint();
+                ev.kind = EventKind::Paint;
+                post(cb, ev);
                 ::ValidateRect(hwnd, nullptr);
                 return 0;
             case WM_SIZE:
-                if (wparam != SIZE_MINIMIZED) {
-                    cb->on_resize(static_cast<int>(LOWORD(lparam)), static_cast<int>(HIWORD(lparam)));
-                }
+                if (wparam == SIZE_MINIMIZED) return 0;
+                ev.kind = EventKind::Resize;
+                ev.width = static_cast<int>(LOWORD(lparam));
+                ev.height = static_cast<int>(HIWORD(lparam));
+                post(cb, ev);
                 return 0;
             case WM_MOUSEMOVE: {
                 TRACKMOUSEEVENT tme{};
@@ -99,31 +117,69 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 tme.dwFlags = TME_LEAVE;
                 tme.hwndTrack = hwnd;
                 ::TrackMouseEvent(&tme);
-                cb->on_mouse_move(static_cast<float>(GET_X_LPARAM(lparam)),
-                                  static_cast<float>(GET_Y_LPARAM(lparam)), false);
+                ev.kind = EventKind::PointerMove;
+                ev.x = static_cast<float>(GET_X_LPARAM(lparam));
+                ev.y = static_cast<float>(GET_Y_LPARAM(lparam));
+                post(cb, ev);
                 return 0;
             }
             case WM_MOUSELEAVE:
-                cb->on_mouse_move(-1.0f, -1.0f, true);
+                ev.kind = EventKind::PointerLeave;
+                post(cb, ev);
                 return 0;
             case WM_LBUTTONDOWN:
                 ::SetCapture(hwnd);
-                cb->on_mouse_down(static_cast<float>(GET_X_LPARAM(lparam)),
-                                  static_cast<float>(GET_Y_LPARAM(lparam)));
+                ev.kind = EventKind::PointerDown;
+                ev.x = static_cast<float>(GET_X_LPARAM(lparam));
+                ev.y = static_cast<float>(GET_Y_LPARAM(lparam));
+                post(cb, ev);
                 return 0;
             case WM_LBUTTONUP:
                 if (::GetCapture() == hwnd) ::ReleaseCapture();
-                cb->on_mouse_up(static_cast<float>(GET_X_LPARAM(lparam)),
-                                static_cast<float>(GET_Y_LPARAM(lparam)));
+                ev.kind = EventKind::PointerUp;
+                ev.x = static_cast<float>(GET_X_LPARAM(lparam));
+                ev.y = static_cast<float>(GET_Y_LPARAM(lparam));
+                post(cb, ev);
+                return 0;
+            case WM_MOUSEWHEEL:
+                ev.kind = EventKind::Wheel;
+                ev.delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
+                post(cb, ev);
                 return 0;
             case WM_KEYDOWN: {
                 const Key key = map_vk(wparam);
-                if (key != Key::Unknown) {
-                    const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
-                    cb->on_key_down(key, shift);
-                }
+                if (key == Key::Unknown) return 0;
+                ev.kind = EventKind::KeyDown;
+                ev.key = key;
+                ev.shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                ev.ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                ev.alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+                post(cb, ev);
                 return 0;
             }
+            case WM_SETFOCUS:
+                ev.kind = EventKind::FocusGained;
+                post(cb, ev);
+                return 0;
+            case WM_KILLFOCUS:
+                ev.kind = EventKind::FocusLost;
+                post(cb, ev);
+                return 0;
+            case WM_TIMER:
+                if (wparam == kFrameTimerId) {
+                    // 一次一帧：先停表，由 core 决定是否续帧（与 X11 侧语义一致）
+                    ::KillTimer(hwnd, kFrameTimerId);
+                    float dt = 16.0f;
+                    if (const auto it = g_frames.find(hwnd); it != g_frames.end()) {
+                        it->second.pending = false;
+                        dt = it->second.delay_ms;
+                    }
+                    ev.kind = EventKind::Timer;
+                    ev.delta = dt;
+                    post(cb, ev);
+                    return 0;
+                }
+                break;
             case WM_SETCURSOR: {
                 // 光标由 core 的 Window 在悬停变化时设置，这里负责在系统询问时维持住
                 const auto want = reinterpret_cast<HCURSOR>(::GetPropW(hwnd, kCursorProp));
@@ -134,7 +190,9 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 break;
             }
             case WM_DESTROY:
-                cb->on_close();
+                g_frames.erase(hwnd);
+                ev.kind = EventKind::Close;
+                post(cb, ev);
                 ::PostQuitMessage(0);
                 return 0;
             case WM_NCDESTROY:
@@ -159,10 +217,14 @@ public:
     void invalidate(void* native) override;
     void set_cursor(void* native, int cursor) override;
     SizeF client_size(void* native) override;
+    void request_frame(void* native, float delay_ms) override;
+    void cancel_frame(void* native) override;
 
     int  run() override;
     void quit() override;
     uint32_t thread_id() const override;
+
+    Capabilities capabilities() const override;
 
 private:
     HINSTANCE instance_ = nullptr;
@@ -205,6 +267,7 @@ bool Win32Platform::init(std::string& err) {
 }
 
 void Win32Platform::shutdown() {
+    g_frames.clear();
     if (ole_initialized_) {
         ::OleUninitialize();
         ole_initialized_ = false;
@@ -233,12 +296,15 @@ void* Win32Platform::create_window(const std::string& title_utf8, int w, int h,
         ::DestroyWindow(hwnd);
         return nullptr;
     }
+    g_frames[hwnd] = FrameState{};
     return hwnd;
 }
 
 void Win32Platform::destroy_window(void* native) {
     if (native == nullptr) return;
-    ::DestroyWindow(static_cast<HWND>(native));
+    HWND hwnd = static_cast<HWND>(native);
+    g_frames.erase(hwnd);
+    ::DestroyWindow(hwnd);
 }
 
 void Win32Platform::show_window(void* native) {
@@ -269,6 +335,22 @@ SizeF Win32Platform::client_size(void* native) {
     return SizeF{static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top)};
 }
 
+void Win32Platform::request_frame(void* native, float delay_ms) {
+    if (native == nullptr) return;
+    HWND hwnd = static_cast<HWND>(native);
+    FrameState& state = g_frames[hwnd];
+    state.delay_ms = delay_ms > 0.0f ? delay_ms : 1.0f;
+    state.pending = true;
+    ::SetTimer(hwnd, kFrameTimerId, static_cast<UINT>(state.delay_ms + 0.5f), nullptr);
+}
+
+void Win32Platform::cancel_frame(void* native) {
+    if (native == nullptr) return;
+    HWND hwnd = static_cast<HWND>(native);
+    ::KillTimer(hwnd, kFrameTimerId);
+    if (const auto it = g_frames.find(hwnd); it != g_frames.end()) it->second.pending = false;
+}
+
 int Win32Platform::run() {
     MSG msg{};
     while (true) {
@@ -287,6 +369,12 @@ void Win32Platform::quit() {
 
 uint32_t Win32Platform::thread_id() const {
     return static_cast<uint32_t>(::GetCurrentThreadId());
+}
+
+Capabilities Win32Platform::capabilities() const {
+    // Win10+ + Per-Monitor V2 DPI；帧调度用 SetTimer（一次一帧语义）
+    return Capabilities{"win32 + comctl32 v6", /*gpu*/ false, /*color_emoji*/ false,
+                        /*frame_scheduling*/ true, /*dpi_awareness*/ true};
 }
 
 } // namespace

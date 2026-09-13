@@ -14,7 +14,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # ---------------------------------------------------------------- 平台无关源
 set(ALGUI_CORE_SOURCES
   src/core/text.cpp
+  src/core/handles.cpp
   src/core/widget.cpp
+  src/core/widget_class.cpp
   src/core/window.cpp
   src/core/engine.cpp
   src/widgets/label.cpp

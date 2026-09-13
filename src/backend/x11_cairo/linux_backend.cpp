@@ -1,19 +1,18 @@
 // ============================================================================
-//  Linux 后端：Xlib（窗口/消息/光标）+ Cairo（绘制）+ Pango（文本）
+//  Linux 后端：Xlib（窗口/消息/光标/帧调度）+ Cairo（绘制）+ Pango（文本）
 //
 //  存在的意义不是"支持 Linux"，而是**验证后端抽象是否真的成立**：
-//  这个文件之外的 core / widgets / ABI 一行都没改，公共 algui.h 也基本没动。
+//  这个文件之外的 core / widgets / ABI 一行都没改（除了归一化事件那一层）。
 //
-//  与 Windows 后端的差异（都是后端内部的事，上层不可见）：
-//    * 文本：Pango 直接吃 UTF-8，所以 Linux 后端连边界转换都不需要，
-//      直接读 TextStore::utf8() —— 内核以 UTF-8 为唯一事实来源的红利
-//    * 窗口：没有 HWND，用 Xlib Window；**延迟 realize**，
-//      因此 DISPLAY 未设置时无头离屏渲染照样可用
-//    * 双缓冲：窗口表面先把帧画到 image surface，present 时一次性贴到 X 窗口（避免闪烁）
+//  与 Windows 后端的差异（都在后端内部，上层不可见）：
+//    * 文本：Pango 直接吃 UTF-8，所以这里连边界转换都不需要
+//    * 窗口：没有 HWND，用 Xlib Window；**延迟 realize**，DISPLAY 未设置也能离屏渲染
+//    * 帧调度：没有 SetTimer，用 select() 监听 X 连接 + 超时来驱动动画帧
+//    * 双缓冲：先把帧画到 image surface，present 时一次性贴到 X 窗口（避免闪烁）
 //
 //  注意：X11 的头文件定义了一批与 C++ 撞名的宏/类型（X.h 的 `None`、XID 的
-//  `Window`/`Cursor`）。所以这里宁可写 `::Window` / `::Cursor`，并且 core 的
-//  枚举值刻意避开 `None` 这个名字。
+//  `Window`/`Cursor`）。所以这里写 `::Window` / `::Cursor`，core 的枚举也刻意
+//  避开 `None` 这个名字。
 // ============================================================================
 #include "backend/backend.h"
 
@@ -26,7 +25,10 @@
 #include <cairo/cairo-xlib.h>
 #include <pango/pangocairo.h>
 
+#include <sys/select.h>
+
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
@@ -37,6 +39,11 @@ namespace alg {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+double now_ms() {
+    using clock = std::chrono::steady_clock;
+    return std::chrono::duration<double, std::milli>(clock::now().time_since_epoch()).count();
+}
 
 /// 平台层与渲染层共享的窗口句柄（就是给 core 的那个 void* native 所指之物）
 struct X11Window {
@@ -49,6 +56,11 @@ struct X11Window {
     int               height = 600;
     bool              realized = false;
     bool              alive = true;
+
+    // 帧调度（一次一帧：触发后由 core 决定是否续帧）
+    bool  frame_pending = false;
+    float frame_delay_ms = 16.0f;
+    double frame_at_ms = 0.0;
 };
 
 /// Cairo 的 rgb 是 0..1 非预乘；AlGUI 的 Color 是 0..255 RGBA
@@ -130,6 +142,9 @@ public:
     void  stroke_round_rect(const RectF& r, float radius, Color c, float width) override;
     void  fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
                                    bool horizontal) override;
+    void  fill_ellipse(const RectF& r, Color c) override;
+    void  push_clip_round_rect(const RectF& r, float radius) override;
+    void  pop_clip() override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
 
@@ -145,6 +160,7 @@ private:
     cairo_t*         cr_ = nullptr;
     PangoContext*    pango_ctx_ = nullptr;
     PangoLayout*     layout_ = nullptr;
+    int              clip_depth_ = 0;      // 裁剪栈深度（cairo 用 save/restore）
     uint64_t         text_key_ = ~0ull;    // 内容 + 样式 + 可用宽度
     uint64_t         text_rev_ = ~0ull;    // TextStore 版本（内容变化的快速判断）
     int              width_ = 1;
@@ -160,6 +176,7 @@ CairoSurface::CairoSurface(void* native_window, int w, int h)
 }
 
 CairoSurface::~CairoSurface() {
+    while (clip_depth_ > 0) { cairo_restore(cr_); --clip_depth_; }
     if (layout_ != nullptr) g_object_unref(layout_);
     if (pango_ctx_ != nullptr) g_object_unref(pango_ctx_);
     if (cr_ != nullptr) cairo_destroy(cr_);
@@ -173,6 +190,7 @@ bool CairoSurface::rebuild() {
     if (cr_ != nullptr) { cairo_destroy(cr_); cr_ = nullptr; }
     if (xlib_ != nullptr) { cairo_surface_destroy(xlib_); xlib_ = nullptr; }
     if (back_ != nullptr) { cairo_surface_destroy(back_); back_ = nullptr; }
+    clip_depth_ = 0;
 
     text_rev_ = ~0ull;
     text_key_ = ~0ull;
@@ -270,7 +288,7 @@ void CairoSurface::stroke_round_rect(const RectF& r, float radius, Color c, floa
     const double w = width > 0.0f ? width : 1.0;
     apply_color(cr_, c);
     cairo_set_line_width(cr_, w);
-    // 线宽向外扩张，内缩半个线宽让描边落在矩形内（与 D2D 行为一致）
+    // 线宽向内收半个像素，让描边落在矩形内（与 D2D 行为一致）
     round_rect_path(cr_, r.x + w * 0.5, r.y + w * 0.5, r.w - w, r.h - w, radius);
     cairo_stroke(cr_);
 }
@@ -294,6 +312,32 @@ void CairoSurface::fill_round_rect_gradient(const RectF& r, float radius, Color 
     cairo_pattern_destroy(pattern);
 }
 
+void CairoSurface::fill_ellipse(const RectF& r, Color c) {
+    if (cr_ == nullptr) return;
+    apply_color(cr_, c);
+    // 非等比椭圆：临时变换里构造单位圆路径，还原后在设备空间填充
+    cairo_save(cr_);
+    cairo_translate(cr_, r.x + r.w * 0.5, r.y + r.h * 0.5);
+    cairo_scale(cr_, r.w * 0.5 > 0.0 ? r.w * 0.5 : 0.0001, r.h * 0.5 > 0.0 ? r.h * 0.5 : 0.0001);
+    cairo_arc(cr_, 0.0, 0.0, 1.0, 0.0, 2.0 * kPi);
+    cairo_restore(cr_);
+    cairo_fill(cr_);
+}
+
+void CairoSurface::push_clip_round_rect(const RectF& r, float radius) {
+    if (cr_ == nullptr) return;
+    cairo_save(cr_);
+    round_rect_path(cr_, r.x, r.y, r.w, r.h, radius);
+    cairo_clip(cr_);
+    ++clip_depth_;
+}
+
+void CairoSurface::pop_clip() {
+    if (cr_ == nullptr || clip_depth_ <= 0) return;
+    cairo_restore(cr_);
+    --clip_depth_;
+}
+
 void CairoSurface::sync_text(const TextRun& run, float max_width) {
     if (layout_ == nullptr || run.text == nullptr || run.style == nullptr) return;
 
@@ -303,7 +347,7 @@ void CairoSurface::sync_text(const TextRun& run, float max_width) {
     const uint64_t key = text_key(run, style_hash, width);
 
     if (key == text_key_ && run.text->revision() == text_rev_) {
-        return;                                  // 内容、样式、可用宽度都没变，跳过重新排版
+        return;                                  // 内容和样式都没变，跳过重新排版
     }
 
     PangoFontDescription* desc = pango_font_description_new();
@@ -377,6 +421,12 @@ public:
         return new CairoSurface(nullptr, w, h);
     }
     void destroy_surface(Surface* s) override { delete s; }
+
+    Capabilities capabilities() const override {
+        // cairo 1.16 不合成 COLR/CPAL 彩色字体；软件光栅（无 GPU）
+        return Capabilities{"cairo + pango", /*gpu*/ false, /*color_emoji*/ false,
+                            /*frame_scheduling*/ true, /*dpi_awareness*/ false};
+    }
 };
 
 // ===========================================================================
@@ -394,10 +444,14 @@ public:
     void invalidate(void* native) override;
     void set_cursor(void* native, int cursor) override;
     SizeF client_size(void* native) override;
+    void request_frame(void* native, float delay_ms) override;
+    void cancel_frame(void* native) override;
 
     int  run() override;
     void quit() override;
     uint32_t thread_id() const override;
+
+    Capabilities capabilities() const override;
 
 private:
     bool realize(X11Window& w, std::string& err);
@@ -467,8 +521,9 @@ bool X11Platform::realize(X11Window& w, std::string& err) {
         return false;
     }
     XSelectInput(display_, w.id,
-                 ExposureMask | StructureNotifyMask | ButtonPressMask | ButtonReleaseMask |
-                 PointerMotionMask | EnterWindowMask | LeaveWindowMask | KeyPressMask);
+                 ExposureMask | StructureNotifyMask | FocusChangeMask | ButtonPressMask |
+                 ButtonReleaseMask | PointerMotionMask | EnterWindowMask | LeaveWindowMask |
+                 KeyPressMask | KeyReleaseMask);
     XSetWMProtocols(display_, w.id, &wm_delete_, 1);
     if (cursors_[0] != 0) XDefineCursor(display_, w.id, cursors_[0]);
     w.realized = true;
@@ -507,7 +562,7 @@ void X11Platform::show_window(void* native) {
 void X11Platform::invalidate(void* native) {
     auto* w = static_cast<X11Window*>(native);
     if (w == nullptr || !w->realized) return;
-    XClearArea(w->display, w->id, 0, 0, 0, 0, True);   // exposures=True -> 触发 Expose -> on_paint
+    XClearArea(w->display, w->id, 0, 0, 0, 0, True);   // exposures=True -> Expose -> 重绘
 }
 
 void X11Platform::set_cursor(void* native, int cursor) {
@@ -526,84 +581,158 @@ SizeF X11Platform::client_size(void* native) {
     return SizeF{static_cast<float>(w->width), static_cast<float>(w->height)};
 }
 
+void X11Platform::request_frame(void* native, float delay_ms) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr) return;
+    w->frame_delay_ms = delay_ms > 0.0f ? delay_ms : 1.0f;
+    w->frame_pending = true;
+    w->frame_at_ms = now_ms() + w->frame_delay_ms;
+}
+
+void X11Platform::cancel_frame(void* native) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr) return;
+    w->frame_pending = false;
+}
+
 void X11Platform::dispatch(XEvent& ev) {
     for (auto& up : windows_) {
         X11Window& w = *up;
         if (!w.realized || w.id != ev.xany.window) continue;
+
+        Event out;
+        out.shift = (ev.xkey.state & ShiftMask) != 0;
         switch (ev.type) {
             case Expose:
-                if (ev.xexpose.count == 0 && w.cb != nullptr) w.cb->on_paint();
+                if (ev.xexpose.count != 0) return;
+                out.kind = EventKind::Paint;
                 break;
             case ConfigureNotify:
-                if (ev.xconfigure.width != w.width || ev.xconfigure.height != w.height) {
-                    w.width = ev.xconfigure.width;
-                    w.height = ev.xconfigure.height;
-                    if (w.cb != nullptr) w.cb->on_resize(w.width, w.height);
-                }
+                if (ev.xconfigure.width == w.width && ev.xconfigure.height == w.height) return;
+                w.width = ev.xconfigure.width;
+                w.height = ev.xconfigure.height;
+                out.kind = EventKind::Resize;
+                out.width = w.width;
+                out.height = w.height;
                 break;
             case MotionNotify:
-                if (w.cb != nullptr) w.cb->on_mouse_move(static_cast<float>(ev.xmotion.x),
-                                                         static_cast<float>(ev.xmotion.y), false);
+                out.kind = EventKind::PointerMove;
+                out.x = static_cast<float>(ev.xmotion.x);
+                out.y = static_cast<float>(ev.xmotion.y);
                 break;
             case LeaveNotify:
-                if (w.cb != nullptr) w.cb->on_mouse_move(-1.0f, -1.0f, true);
+                out.kind = EventKind::PointerLeave;
+                break;
+            case EnterNotify:
+                out.kind = EventKind::PointerMove;
+                out.x = static_cast<float>(ev.xcrossing.x);
+                out.y = static_cast<float>(ev.xcrossing.y);
                 break;
             case ButtonPress:
-                if (ev.xbutton.button == Button1 && w.cb != nullptr) {
-                    w.cb->on_mouse_down(static_cast<float>(ev.xbutton.x),
-                                        static_cast<float>(ev.xbutton.y));
-                }
+                if (ev.xbutton.button != Button1) return;
+                out.kind = EventKind::PointerDown;
+                out.x = static_cast<float>(ev.xbutton.x);
+                out.y = static_cast<float>(ev.xbutton.y);
                 break;
             case ButtonRelease:
-                if (ev.xbutton.button == Button1 && w.cb != nullptr) {
-                    w.cb->on_mouse_up(static_cast<float>(ev.xbutton.x),
-                                      static_cast<float>(ev.xbutton.y));
-                }
+                if (ev.xbutton.button != Button1) return;
+                out.kind = EventKind::PointerUp;
+                out.x = static_cast<float>(ev.xbutton.x);
+                out.y = static_cast<float>(ev.xbutton.y);
                 break;
-            case KeyPress:
-                if (w.cb != nullptr) {
-                    const KeySym keysym = XLookupKeysym(&ev.xkey, 0);
-                    Key key = Key::Unknown;
-                    switch (keysym) {
-                        case XK_Tab:      key = Key::Tab; break;
-                        case XK_space:    key = Key::Space; break;
-                        case XK_Return:
-                        case XK_KP_Enter: key = Key::Enter; break;
-                        case XK_Escape:   key = Key::Escape; break;
-                        case XK_Left:     key = Key::Left; break;
-                        case XK_Right:    key = Key::Right; break;
-                        case XK_Up:       key = Key::Up; break;
-                        case XK_Down:     key = Key::Down; break;
-                        default: break;
-                    }
-                    if (key != Key::Unknown) {
-                        const bool shift = (ev.xkey.state & ShiftMask) != 0;
-                        w.cb->on_key_down(key, shift);
-                    }
+            case KeyPress: {
+                const KeySym keysym = XLookupKeysym(&ev.xkey, 0);
+                Key key = Key::Unknown;
+                switch (keysym) {
+                    case XK_Tab:      key = Key::Tab; break;
+                    case XK_space:    key = Key::Space; break;
+                    case XK_Return:
+                    case XK_KP_Enter: key = Key::Enter; break;
+                    case XK_Escape:   key = Key::Escape; break;
+                    case XK_Left:     key = Key::Left; break;
+                    case XK_Right:    key = Key::Right; break;
+                    case XK_Up:       key = Key::Up; break;
+                    case XK_Down:     key = Key::Down; break;
+                    default: return;
                 }
+                out.kind = EventKind::KeyDown;
+                out.key = key;
+                out.ctrl = (ev.xkey.state & ControlMask) != 0;
+                out.alt = (ev.xkey.state & Mod1Mask) != 0;
+                break;
+            }
+            case FocusIn:
+                out.kind = EventKind::FocusGained;
+                break;
+            case FocusOut:
+                out.kind = EventKind::FocusLost;
                 break;
             case ClientMessage:
                 if (static_cast<Atom>(ev.xclient.data.l[0]) == wm_delete_) {
-                    if (w.cb != nullptr) w.cb->on_close();
+                    out.kind = EventKind::Close;
                     quit_ = true;
+                } else {
+                    return;
                 }
                 break;
             case DestroyNotify:
                 w.realized = false;
-                break;
+                return;
             default:
-                break;
+                return;
         }
+
+        if (w.cb != nullptr) w.cb->on_event(out);
         return;
     }
 }
 
 int X11Platform::run() {
     if (display_ == nullptr) return 0;      // 无头：没有可见窗口，也就没有消息循环
+
     while (!quit_) {
-        XEvent ev{};
-        XNextEvent(display_, &ev);
-        dispatch(ev);
+        // 1) 先把 X 队列里的事件处理完
+        while (!quit_ && XPending(display_) > 0) {
+            XEvent ev{};
+            XNextEvent(display_, &ev);
+            dispatch(ev);
+        }
+        if (quit_) break;
+
+        // 2) 算最近的动画帧时刻，用它决定 select 的超时
+        double wait_ms = -1.0;
+        for (const auto& w : windows_) {
+            if (!w->realized || !w->frame_pending) continue;
+            const double left = w->frame_at_ms - now_ms();
+            if (wait_ms < 0.0 || left < wait_ms) wait_ms = left;
+        }
+
+        const int fd = ConnectionNumber(display_);
+        fd_set read_set;
+        FD_ZERO(&read_set);
+        FD_SET(fd, &read_set);
+
+        timeval tv{};
+        timeval* ptv = nullptr;
+        if (wait_ms >= 0.0) {
+            const double clamped = wait_ms > 0.0 ? wait_ms : 0.0;
+            tv.tv_sec = static_cast<long>(clamped / 1000.0);
+            tv.tv_usec = static_cast<long>((clamped - tv.tv_sec * 1000.0) * 1000.0);
+            ptv = &tv;
+        }
+        select(fd + 1, &read_set, nullptr, nullptr, ptv);   // 有事件或超时都会返回
+
+        // 3) 投递到期的动画帧（一次一帧：由 core 决定是否续帧）
+        const double now = now_ms();
+        for (auto& w : windows_) {
+            if (!w->realized || !w->frame_pending || now < w->frame_at_ms) continue;
+            w->frame_pending = false;
+            Event ev;
+            ev.kind = EventKind::Timer;
+            ev.delta = w->frame_delay_ms;
+            if (w->cb != nullptr) w->cb->on_event(ev);
+            if (quit_) break;
+        }
     }
     return 0;
 }
@@ -611,7 +740,7 @@ int X11Platform::run() {
 void X11Platform::quit() {
     quit_ = true;
     if (display_ != nullptr) {
-        // 唤醒阻塞中的 XNextEvent
+        // 唤醒可能正阻塞在 select 上的循环
         XEvent ev{};
         ev.type = ClientMessage;
         ev.xclient.window = DefaultRootWindow(display_);
@@ -621,7 +750,13 @@ void X11Platform::quit() {
 }
 
 uint32_t X11Platform::thread_id() const {
-    return 0;                               // TODO(v0.2): pthread_self()
+    return 0;                               // TODO(v0.3): pthread_self()
+}
+
+Capabilities X11Platform::capabilities() const {
+    // Xlib + 软件光栅；没有 SetTimer 那种系统定时器，靠 select 超时驱动
+    return Capabilities{"xlib", /*gpu*/ false, /*color_emoji*/ false,
+                        /*frame_scheduling*/ true, /*dpi_awareness*/ false};
 }
 
 } // namespace

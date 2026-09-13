@@ -2,6 +2,9 @@
 
 #include "backend/backend.h"
 #include "core/engine.h"
+#include "core/window.h"
+
+#include <cstdio>
 
 namespace alg {
 
@@ -14,11 +17,13 @@ uint64_t next_widget_id() noexcept {
 
 Widget::Widget(Engine& engine, WidgetKind kind)
     : engine_(engine), kind_(kind), id_(next_widget_id()) {
-    engine_.register_widget(this);
+    // 句柄表登记：对外只给"编号"，不给地址
+    handle_ = widget_handles().alloc(HandleTag::Widget, this);
 }
 
 Widget::~Widget() {
-    engine_.unregister_widget(this);
+    widget_handles().free(handle_);      // 世代自增：旧句柄立即永久失效
+    handle_ = kInvalidHandle;
 }
 
 WidgetState Widget::visual_state() const noexcept {
@@ -71,6 +76,19 @@ void Widget::paint_tree(Canvas& c) {
     for (const auto& ch : children_) ch->paint_tree(c);
 }
 
+bool Widget::tick_tree(float dt_ms) {
+    if (!visible_) return false;
+    bool more = tick(dt_ms);
+    for (const auto& ch : children_) {
+        if (ch->tick_tree(dt_ms)) more = true;   // 不要短路：所有子树都要推帧
+    }
+    return more;
+}
+
+void Widget::request_frame(float delay_ms) {
+    if (window_ != nullptr) window_->request_frame(delay_ms);
+}
+
 Widget* Widget::hit_test(float x, float y) {
     if (!visible_ || !enabled_) return nullptr;
     // 反向遍历 = 后添加的（画在上层的）优先
@@ -79,6 +97,14 @@ Widget* Widget::hit_test(float x, float y) {
     }
     if (interactive() && contains(bounds_, x, y)) return this;
     return nullptr;
+}
+
+Widget* Widget::hit_test_any(float x, float y) {
+    if (!visible_) return nullptr;
+    for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+        if (Widget* hit = (*it)->hit_test_any(x, y)) return hit;
+    }
+    return contains(bounds_, x, y) ? this : nullptr;
 }
 
 void Widget::invoke_click() {

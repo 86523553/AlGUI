@@ -9,11 +9,15 @@
 // ============================================================================
 #include <algui/algui.h>
 
+#include "core/easing.h"
 #include "core/engine.h"
 #include "core/widget.h"
+#include "core/widget_class.h"
 #include "core/window.h"
 #include "widgets/widgets.h"
 
+#include <cstdio>
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <string>
@@ -24,22 +28,37 @@ thread_local std::string g_last_error;
 
 void set_global_error(std::string msg) { g_last_error = std::move(msg); }
 
+// ---- 句柄 = 索引 + 世代 + 类型标签（不是地址）------------------------------
+// 对照 ExDUIR 的 HandleTable + _handle_validate：失效句柄（已销毁 / 世代过期 /
+// 类型不符）在这里被确定性拒绝，不会野指针崩溃，也不会误指到被复用的新对象。
 alg::Engine* as_engine(alg_engine* e) noexcept {
-    return e == nullptr ? nullptr : static_cast<alg::Engine*>(e);
+    return reinterpret_cast<alg::Engine*>(
+        alg::engine_handles().get(reinterpret_cast<alg::Handle>(e), alg::HandleTag::Engine));
 }
 
 alg::Window* as_window(alg_window* w) {
-    if (w == nullptr) { set_global_error("window 句柄为 NULL"); return nullptr; }
-    auto* win = static_cast<alg::Window*>(w);
-    if (!win->engine().is_valid_window(win)) { set_global_error("window 句柄已失效"); return nullptr; }
+    auto* win = reinterpret_cast<alg::Window*>(
+        alg::window_handles().get(reinterpret_cast<alg::Handle>(w), alg::HandleTag::Window));
+    if (win == nullptr && w != nullptr) set_global_error("window 句柄无效（已销毁或类型不符）");
     return win;
 }
 
 alg::Widget* as_widget(alg_widget* w) {
-    if (w == nullptr) { set_global_error("widget 句柄为 NULL"); return nullptr; }
-    auto* widget = static_cast<alg::Widget*>(w);
-    if (!widget->engine().is_valid_widget(widget)) { set_global_error("widget 句柄已失效"); return nullptr; }
+    auto* widget = reinterpret_cast<alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(w), alg::HandleTag::Widget));
+    if (widget == nullptr && w != nullptr) set_global_error("widget 句柄无效（已销毁或类型不符）");
     return widget;
+}
+
+// ---- 内部对象 → 对外句柄 ---------------------------------------------------
+alg_engine* engine_handle(alg::Engine* e) noexcept {
+    return reinterpret_cast<alg_engine*>(e != nullptr ? e->handle() : alg::kInvalidHandle);
+}
+alg_window* window_handle(alg::Window* w) noexcept {
+    return reinterpret_cast<alg_window*>(w != nullptr ? w->handle() : alg::kInvalidHandle);
+}
+alg_widget* widget_handle(alg::Widget* w) noexcept {
+    return reinterpret_cast<alg_widget*>(w != nullptr ? w->handle() : alg::kInvalidHandle);
 }
 
 alg::Color to_color(alg_color c) noexcept { return alg::Color{c.r, c.g, c.b, c.a}; }
@@ -71,13 +90,45 @@ alg_widget* create_widget(alg_widget* parent, const alg_rect* rect, int kind, co
     if (text != nullptr) widget->set_text(text);
 
     alg::Widget* added = p->add_child(std::move(widget));
-    return static_cast<alg_widget*>(added);
+    return widget_handle(added);
 }
 
 struct ClickBridge {
     alg_click_fn fn = nullptr;
     void*        user = nullptr;
 };
+
+/// 自定义控件类：把 C 的 proc 桥接到 core 的 C++ 回调签名。
+/// C 函数指针没法携带闭包，所以桥对象单独分配，并挂在类定义上保证生命周期。
+struct ProcBridge {
+    alg_widget_proc fn = nullptr;
+    void*           user = nullptr;
+};
+
+int custom_proc_thunk(alg::Widget& self, const alg::WidgetEventInfo& info, void* user) {
+    auto* bridge = static_cast<ProcBridge*>(user);
+    if (bridge == nullptr || bridge->fn == nullptr) return 0;
+
+    alg_widget_event_info api{};
+    // 必须用 static_cast：alg_canvas 是 Canvas 的空基类，但**不在偏移 0**
+    // （vfptr 在前，空基类被排到 +8）。用 reinterpret_cast 会跳过偏移调整，
+    // 回到 ABI 侧再 static_cast 回来就会指错子对象 —— 曾经因此跳到空槽地址 0 崩溃。
+    api.canvas = reinterpret_cast<alg_canvas*>(info.canvas);
+    api.x = info.x;
+    api.y = info.y;
+    api.key = static_cast<int32_t>(info.key);
+    api.shift = info.shift ? 1 : 0;
+    api.ctrl = info.ctrl ? 1 : 0;
+    api.alt = info.alt ? 1 : 0;
+    api.delta = info.delta;
+
+    return bridge->fn(widget_handle(&self), static_cast<int32_t>(info.kind), &api,
+                      bridge->user);
+}
+
+alg::Canvas* as_canvas(alg_canvas* canvas) noexcept {
+    return canvas == nullptr ? nullptr : reinterpret_cast<alg::Canvas*>(canvas);
+}
 
 } // namespace
 
@@ -95,7 +146,7 @@ alg_engine* ALG_CALL alg_engine_create(const alg_engine_desc* desc) {
             set_global_error(engine->last_error());
             return nullptr;
         }
-        return static_cast<alg_engine*>(engine.release());
+        return engine_handle(engine.release());
     } catch (const std::exception& e) {
         set_global_error(std::string("alg_engine_create 异常: ") + e.what());
     } catch (...) {
@@ -110,7 +161,10 @@ void ALG_CALL alg_engine_destroy(alg_engine* engine) {
 
 const char* ALG_CALL alg_last_error(const alg_engine* engine) {
     if (engine != nullptr) {
-        const std::string& msg = static_cast<const alg::Engine*>(engine)->last_error();
+        const auto* e = reinterpret_cast<const alg::Engine*>(
+            alg::engine_handles().get(reinterpret_cast<alg::Handle>(engine), alg::HandleTag::Engine));
+        if (e == nullptr) return "engine 句柄无效（已销毁或类型不符）";
+        const std::string& msg = e->last_error();
         return msg.empty() ? "" : msg.c_str();
     }
     return g_last_error.empty() ? "" : g_last_error.c_str();
@@ -127,7 +181,8 @@ void ALG_CALL alg_quit(alg_engine* engine) {
 }
 
 uint32_t ALG_CALL alg_engine_thread_id(const alg_engine* engine) {
-    const auto* e = static_cast<const alg::Engine*>(engine);
+    const auto* e = reinterpret_cast<const alg::Engine*>(
+        alg::engine_handles().get(reinterpret_cast<alg::Handle>(engine), alg::HandleTag::Engine));
     return e == nullptr ? 0u : e->thread_id();
 }
 
@@ -145,7 +200,7 @@ alg_window* ALG_CALL alg_window_create(alg_engine* engine, const alg_window_desc
         if (desc->height > 0) height = desc->height;
     }
     alg::Window* win = e->create_window(title, width, height);
-    return static_cast<alg_window*>(win);
+    return window_handle(win);
 }
 
 void ALG_CALL alg_window_show(alg_window* window) {
@@ -158,7 +213,7 @@ void ALG_CALL alg_window_destroy(alg_window* window) {
 
 alg_widget* ALG_CALL alg_window_root(alg_window* window) {
     alg::Window* w = as_window(window);
-    return w == nullptr ? nullptr : static_cast<alg_widget*>(&w->root());
+    return w == nullptr ? nullptr : widget_handle(&w->root());
 }
 
 alg_size ALG_CALL alg_window_client_size(alg_window* window) {
@@ -248,9 +303,9 @@ void ALG_CALL alg_widget_set_text_align(alg_widget* widget, alg_halign h, alg_va
 }
 
 int ALG_CALL alg_widget_kind_of(const alg_widget* widget) {
-    if (widget == nullptr) return -1;
-    const auto* w = static_cast<const alg::Widget*>(widget);
-    if (!w->engine().is_valid_widget(w)) return -1;
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    if (w == nullptr) return -1;
     return static_cast<int>(w->kind());
 }
 
@@ -263,7 +318,7 @@ void ALG_CALL alg_widget_on_click(alg_widget* widget, alg_click_fn fn, void* use
     }
     auto bridge = std::make_shared<ClickBridge>(ClickBridge{fn, user});
     w->on_click([bridge](alg::Widget& self) {
-        bridge->fn(static_cast<alg_widget*>(&self), bridge->user);
+        bridge->fn(widget_handle(&self), bridge->user);
     });
 }
 
@@ -294,6 +349,8 @@ void ALG_CALL alg_button_get_default_theme(alg_button_theme* out_theme) {
     out_theme->press_offset_x = defaults.press_offset_x;
     out_theme->press_offset_y = defaults.press_offset_y;
     out_theme->text_padding_x = defaults.text_padding_x;
+    out_theme->ripple = to_api(defaults.ripple);
+    out_theme->ripple_duration_ms = defaults.ripple_duration_ms;
 }
 
 int ALG_CALL alg_button_set_theme(alg_widget* widget, const alg_button_theme* theme) {
@@ -318,6 +375,8 @@ int ALG_CALL alg_button_set_theme(alg_widget* widget, const alg_button_theme* th
     t.press_offset_x = theme->press_offset_x;
     t.press_offset_y = theme->press_offset_y;
     t.text_padding_x = theme->text_padding_x >= 0.0f ? theme->text_padding_x : 0.0f;
+    t.ripple = from_api(theme->ripple);
+    t.ripple_duration_ms = theme->ripple_duration_ms;
 
     static_cast<alg::Button*>(w)->set_theme(t);
     return 1;
@@ -353,7 +412,7 @@ void ALG_CALL alg_widget_set_focus(alg_widget* widget) {
 alg_widget* ALG_CALL alg_window_focused_widget(alg_window* window) {
     alg::Window* win = as_window(window);
     if (win == nullptr) return nullptr;
-    return static_cast<alg_widget*>(win->focused());
+    return widget_handle(win->focused());
 }
 
 void ALG_CALL alg_widget_set_cursor(alg_widget* widget, alg_cursor cursor) {
@@ -364,11 +423,191 @@ void ALG_CALL alg_widget_set_cursor(alg_widget* widget, alg_cursor cursor) {
 }
 
 void ALG_CALL alg_window_inject_key(alg_window* window, alg_key key, int shift) {
-    if (window == nullptr) return;
-    auto* win = static_cast<alg::Window*>(window);
-    if (!win->engine().is_valid_window(win)) return;
+    alg::Window* win = as_window(window);
+    if (win == nullptr) return;
     if (key < ALG_KEY_NONE || key > ALG_KEY_DOWN) key = ALG_KEY_NONE;
     win->inject_key(static_cast<alg::Key>(key), shift != 0);
+}
+
+void ALG_CALL alg_window_inject_tick(alg_window* window, float dt_ms) {
+    alg::Window* w = as_window(window);
+    if (w != nullptr) w->inject_tick(dt_ms);
+}
+
+// ===========================================================================
+//  自定义控件：画布绘制 + 类注册 + 私有数据
+// ===========================================================================
+
+void ALG_CALL alg_canvas_clear(alg_canvas* canvas, alg_color color) {
+    if (alg::Canvas* c = as_canvas(canvas)) c->clear(to_color(color));
+}
+
+void ALG_CALL alg_canvas_fill_rect(alg_canvas* canvas, const alg_rect* rect, alg_color color) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->fill_rect(to_rect(*rect), to_color(color));
+    }
+}
+
+void ALG_CALL alg_canvas_fill_round_rect(alg_canvas* canvas, const alg_rect* rect, float radius,
+                                        alg_color color) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->fill_round_rect(to_rect(*rect), radius, to_color(color));
+    }
+}
+
+void ALG_CALL alg_canvas_stroke_round_rect(alg_canvas* canvas, const alg_rect* rect, float radius,
+                                          alg_color color, float width) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->stroke_round_rect(to_rect(*rect), radius, to_color(color), width);
+    }
+}
+
+void ALG_CALL alg_canvas_fill_round_rect_gradient(alg_canvas* canvas, const alg_rect* rect,
+                                                 float radius, alg_color begin, alg_color end,
+                                                 int32_t horizontal) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->fill_round_rect_gradient(to_rect(*rect), radius, to_color(begin), to_color(end),
+                                    horizontal != 0);
+    }
+}
+
+void ALG_CALL alg_canvas_fill_ellipse(alg_canvas* canvas, const alg_rect* rect, alg_color color) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->fill_ellipse(to_rect(*rect), to_color(color));
+    }
+}
+
+void ALG_CALL alg_canvas_push_clip_round_rect(alg_canvas* canvas, const alg_rect* rect, float radius) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->push_clip_round_rect(to_rect(*rect), radius);
+    }
+}
+
+void ALG_CALL alg_canvas_pop_clip(alg_canvas* canvas) {
+    if (alg::Canvas* c = as_canvas(canvas)) c->pop_clip();
+}
+
+void ALG_CALL alg_canvas_draw_text(alg_canvas* canvas, alg_widget* owner, const char* text_utf8,
+                                  const alg_rect* rect, alg_color color, alg_halign h,
+                                  alg_valign v) {
+    alg::Canvas* c = as_canvas(canvas);
+    alg::Widget* w = as_widget(owner);
+    if (c == nullptr || w == nullptr || text_utf8 == nullptr || rect == nullptr) return;
+
+    // 临时 TextStore：字体族/字号取自 owner 控件的样式
+    const alg::TextStore text(text_utf8);
+    const alg::TextRun run{&text, &w->style()};
+    c->draw_text(run, to_rect(*rect), to_color(color), to_halign(h), to_valign(v));
+}
+
+alg_size ALG_CALL alg_canvas_measure_text(alg_canvas* canvas, alg_widget* owner,
+                                         const char* text_utf8, float max_width) {
+    alg::Canvas* c = as_canvas(canvas);
+    alg::Widget* w = as_widget(owner);
+    if (c == nullptr || w == nullptr || text_utf8 == nullptr) return alg_size{0.0f, 0.0f};
+
+    const alg::TextStore text(text_utf8);
+    const alg::TextRun run{&text, &w->style()};
+    const alg::SizeF size = c->measure_text(run, max_width);
+    return alg_size{size.w, size.h};
+}
+
+int32_t ALG_CALL alg_widget_class_register(alg_engine* engine, const alg_widget_class* cls) {
+    alg::Engine* e = as_engine(engine);
+    if (e == nullptr || cls == nullptr || cls->proc == nullptr || cls->class_name_utf8 == nullptr) {
+        set_global_error("alg_widget_class_register: 参数不完整");
+        return 0;
+    }
+
+    alg::WidgetClassDef def;
+    def.name = cls->class_name_utf8;
+    def.user_data_size = cls->user_data_size;
+    def.interactive = (cls->flags & ALG_WCF_INTERACTIVE) != 0;
+    def.focusable = (cls->flags & ALG_WCF_FOCUSABLE) != 0;
+    def.cursor = (cls->cursor >= 0 && cls->cursor <= 2) ? static_cast<alg::Cursor>(cls->cursor)
+                                                       : alg::Cursor::Arrow;
+    def.proc = &custom_proc_thunk;
+
+    auto bridge = std::make_shared<ProcBridge>();
+    bridge->fn = cls->proc;
+    bridge->user = cls->user;
+    def.user = bridge.get();
+    def.keepalive = bridge;          // 桥对象活得比类定义久
+
+    std::string err;
+    if (!e->register_widget_class(std::move(def), err)) {
+        set_global_error(err);
+        return 0;
+    }
+    return 1;
+}
+
+alg_widget* ALG_CALL alg_widget_create_ex(alg_widget* parent, const char* class_name_utf8,
+                                         const alg_rect* rect) {
+    alg::Widget* p = as_widget(parent);
+    if (p == nullptr || class_name_utf8 == nullptr) {
+        set_global_error("alg_widget_create_ex: 父控件或类名无效");
+        return nullptr;
+    }
+    const alg::RectF box = rect != nullptr ? to_rect(*rect) : alg::RectF{0, 0, 0, 0};
+    alg::Widget* created = p->engine().create_widget_of_class(class_name_utf8, p, box);
+    return widget_handle(created);
+}
+
+void* ALG_CALL alg_widget_user_data(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr) return nullptr;
+    if (w->kind() != alg::WidgetKind::Custom) {
+        set_global_error("alg_widget_user_data: 该控件不是自定义类实例");
+        return nullptr;
+    }
+    return static_cast<alg::CustomWidget*>(w)->user_data();
+}
+
+alg_rect ALG_CALL alg_widget_get_bounds(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr) return alg_rect{0, 0, 0, 0};
+    const alg::RectF& b = w->bounds();
+    return alg_rect{b.x, b.y, b.w, b.h};
+}
+
+const char* ALG_CALL alg_widget_get_text(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    return w == nullptr ? "" : w->text().utf8().c_str();
+}
+
+void ALG_CALL alg_widget_request_frame(alg_widget* widget, float delay_ms) {
+    if (alg::Widget* w = as_widget(widget)) w->request_frame(delay_ms);
+}
+
+// ---------------------------------------------------------------- 缓动 ----
+float ALG_CALL alg_easing_linear(float t)       { return alg::easing::linear(t); }
+float ALG_CALL alg_easing_in_cubic(float t)     { return alg::easing::in_cubic(t); }
+float ALG_CALL alg_easing_out_cubic(float t)    { return alg::easing::out_cubic(t); }
+float ALG_CALL alg_easing_in_out_quad(float t)  { return alg::easing::in_out_quad(t); }
+float ALG_CALL alg_easing_out_back(float t)     { return alg::easing::out_back(t); }
+
+// ------------------------------------------------------------ 后端能力 ----
+int32_t ALG_CALL alg_engine_backend_info(const alg_engine* engine, alg_backend_info* out_info) {
+    if (engine == nullptr || out_info == nullptr) return 0;
+    const auto* e = reinterpret_cast<const alg::Engine*>(
+        alg::engine_handles().get(reinterpret_cast<alg::Handle>(engine), alg::HandleTag::Engine));
+    if (e == nullptr) {
+        set_global_error("alg_engine_backend_info: engine 句柄无效");
+        return 0;
+    }
+    const alg::Capabilities caps = e->capabilities();
+
+    std::memset(out_info->name, 0, sizeof(out_info->name));
+    if (caps.backend_name != nullptr) {
+        std::snprintf(out_info->name, sizeof(out_info->name), "%s", caps.backend_name);
+    }
+    out_info->struct_size = sizeof(alg_backend_info);
+    out_info->flags = (caps.gpu_accelerated ? ALG_CAP_GPU : 0u) |
+                      (caps.color_emoji ? ALG_CAP_COLOR_EMOJI : 0u) |
+                      (caps.frame_scheduling ? ALG_CAP_TIMERS : 0u) |
+                      (caps.dpi_awareness ? ALG_CAP_DPI_AWARE : 0u);
+    return 1;
 }
 
 } // extern "C"

@@ -1,15 +1,17 @@
 // ============================================================================
 //  AlGUI demo / 无头自检
 //
-//  正常跑： algui_demo.exe            → 显示窗口，鼠标点按钮、Tab 切焦点、空格激活
-//  自检跑： algui_demo.exe --selftest → 注入鼠标/按键把各个按钮摆成不同状态，
-//                                      离屏渲染成 PNG，退出码 0 表示通过
+//  两条路径都在这个文件里演示：
+//    A) 内置控件：button 的状态调色板 / 渐变 / 圆角边框 / 选中 / 焦点键盘
+//    B) **自定义控件：涟漪按钮 —— 只用公共 ABI 实现，不改内核**
+//       （对应 易语言 里的 Md按钮2_Ex：点击点 + 定时器 + 缓动 + 圆形波纹）
 //
-//  自检覆盖的链路：ABI → 控件树 → 命中测试 → 状态裁决 → 主题调色板 → 渐变/圆角/边框
-//                  → UTF-8 文本 → DWrite/Pango 排版 → D2D/Cairo 绘制 → 回读 → PNG
+//  正常跑： algui_demo.exe            → 显示窗口，可以点、可以 Tab/空格
+//  自检跑： algui_demo.exe --selftest → 注入鼠标/按键/帧，离屏渲染 PNG，退出码 0 = 通过
 // ============================================================================
 #include <algui/algui.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -18,30 +20,232 @@
 #  define ALGUI_DEMO_FONT_UTF8 "Microsoft YaHei UI"
 #endif
 
+// Windows：自带崩溃处理器 —— 打印带符号的调用栈，并且**不弹系统错误框**
+// （弹窗会打断使用者，而且对定位问题没有帮助；有 PDB 时能看到函数名）
+#if defined(_WIN32)
+#  include <windows.h>
+#  include <dbghelp.h>
+#  pragma comment(lib, "dbghelp.lib")
+
 namespace {
 
-int         g_clicks = 0;
-alg_widget* g_status = nullptr;
+LONG CALLBACK crash_handler(EXCEPTION_POINTERS* ep) {
+    const auto* rec = ep->ExceptionRecord;
+    const HMODULE module = ::GetModuleHandleW(nullptr);
+    std::fprintf(stderr, "\n[崩溃] code=0x%08lX 指令地址=%p",
+                 static_cast<unsigned long>(rec->ExceptionCode), rec->ExceptionAddress);
+    if (rec->NumberParameters >= 2) {
+        std::fprintf(stderr, " 访问地址=%p", reinterpret_cast<void*>(rec->ExceptionInformation[1]));
+    }
+    std::fprintf(stderr, "\n[崩溃] 模块内偏移=+0x%llX\n",
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(rec->ExceptionAddress) -
+                                                 reinterpret_cast<uintptr_t>(module)));
 
-void ALG_CALL on_click(alg_widget* widget, void* /*user*/) {
-    ++g_clicks;
-    char buffer[192];
-    const int checked = alg_button_is_checked(widget);
-    std::snprintf(buffer, sizeof(buffer),
-                  "已激活 %d 次（控件类型=%d，选中=%d）—— set_text 全程走 UTF-8 ABI",
-                  g_clicks, alg_widget_kind_of(widget), checked);
-    alg_widget_set_text(g_status, buffer);
+    HANDLE process = ::GetCurrentProcess();
+    ::SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES);
+    ::SymInitialize(process, nullptr, TRUE);
+
+    alignas(SYMBOL_INFO) char storage[sizeof(SYMBOL_INFO) + 512] = {};
+    auto* sym = reinterpret_cast<SYMBOL_INFO*>(storage);
+    sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+    sym->MaxNameLen = 511;
+
+    DWORD64 displacement = 0;
+    if (::SymFromAddr(process, reinterpret_cast<DWORD64>(rec->ExceptionAddress), &displacement, sym)) {
+        std::fprintf(stderr, "[崩溃] 出错位置: %s + 0x%llX\n", sym->Name,
+                     static_cast<unsigned long long>(displacement));
+    }
+
+    void* frames[32] = {};
+    const USHORT count = ::CaptureStackBackTrace(0, 32, frames, nullptr);
+    for (USHORT i = 0; i < count; ++i) {
+        displacement = 0;
+        sym->SizeOfStruct = sizeof(SYMBOL_INFO);
+        sym->MaxNameLen = 511;
+        if (::SymFromAddr(process, reinterpret_cast<DWORD64>(frames[i]), &displacement, sym)) {
+            std::fprintf(stderr, "[崩溃]   #%02u %s + 0x%llX\n", i, sym->Name,
+                         static_cast<unsigned long long>(displacement));
+        } else {
+            std::fprintf(stderr, "[崩溃]   #%02u <未知> %p\n", i, frames[i]);
+        }
+    }
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;      // 继续走默认处理（退出码非 0）
 }
 
-/// 加一个按钮并返回句柄
+void install_crash_handler() {
+    ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);   // 不要弹系统错误框
+    ::AddVectoredExceptionHandler(1, crash_handler);
+}
+
+} // namespace
+#else
+namespace {
+void install_crash_handler() {}
+} // namespace
+#endif
+
+namespace {
+
+int         g_builtin_clicks = 0;
+alg_widget* g_status = nullptr;
+alg_widget* g_backend_label = nullptr;
+char        g_status_buffer[256] = {0};
+char        g_backend_buffer[256] = {0};
+
+void ALG_CALL on_click(alg_widget* widget, void* /*user*/) {
+    ++g_builtin_clicks;
+    std::snprintf(g_status_buffer, sizeof(g_status_buffer),
+                  "内置按钮激活 %d 次（类型=%d，选中=%d）—— set_text 全程走 UTF-8 ABI",
+                  g_builtin_clicks, alg_widget_kind_of(widget), alg_button_is_checked(widget));
+    alg_widget_set_text(g_status, g_status_buffer);
+}
+
 alg_widget* add_button(alg_widget* root, float x, float y, float w, float h, const char* text) {
     const alg_rect rect{x, y, w, h};
     return alg_button_create(root, &rect, text);
 }
 
+// ===========================================================================
+//  B) 自定义控件：涟漪按钮（本文件内实现，一个字都不改库）
+// ===========================================================================
+struct RippleButtonState {
+    float     x;                 // 涟漪起点（控件内局部坐标）
+    float     y;
+    float     progress;          // 0..1
+    int       active;
+    int       activations;
+    alg_color bg;
+    alg_color bg_pressed;
+    alg_color ripple;
+    alg_color text_color;
+    float     radius;
+    float     duration_ms;
+    char      label[64];
+};
+
+/// 到四角的最远距离 —— 保证涟漪能铺满整个控件
+float farthest_corner(float x, float y, float w, float h) {
+    const float d0 = std::sqrt(x * x + y * y);
+    const float d1 = std::sqrt((w - x) * (w - x) + y * y);
+    const float d2 = std::sqrt(x * x + (h - y) * (h - y));
+    const float d3 = std::sqrt((w - x) * (w - x) + (h - y) * (h - y));
+    float m = d0;
+    if (d1 > m) m = d1;
+    if (d2 > m) m = d2;
+    if (d3 > m) m = d3;
+    return m;
+}
+
+/// 控件过程：ExDUIR 的 ClsPROC 在这里等价物
+int32_t ALG_CALL ripple_proc(alg_widget* self, int32_t event,
+                             const alg_widget_event_info* info, void* /*user*/) {
+    auto* st = static_cast<RippleButtonState*>(alg_widget_user_data(self));
+    if (st == nullptr) return 0;
+
+    switch (event) {
+        // 实例初始化：user_data 是零初始化原始内存，默认成员初始化器不会执行，
+        // 所以自己的状态必须在这里显式初始化（对应 ExDUIR 的 WM_CREATE / 易语言的 #事件_创建）
+        case ALG_WE_INIT:
+            st->x = 0.0f;
+            st->y = 0.0f;
+            st->progress = 0.0f;
+            st->active = 0;
+            st->activations = 0;
+            st->bg = alg_color{40, 44, 52, 255};
+            st->bg_pressed = alg_color{56, 62, 74, 255};
+            st->ripple = alg_color{255, 255, 255, 150};
+            st->text_color = alg_color{236, 240, 248, 255};
+            st->radius = 10.0f;
+            st->duration_ms = 380.0f;
+            std::snprintf(st->label, sizeof(st->label), "点我（自定义）");
+            return 1;
+
+        case ALG_WE_POINTER_DOWN:
+            // 与 易语言 版一致：取点击点 + 启动动画（这里用库的帧调度，不自己 SetTimer）
+            st->x = info->x;
+            st->y = info->y;
+            st->progress = 0.0f;
+            st->active = 1;
+            alg_widget_request_frame(self, 16.0f);
+            return 1;
+
+        case ALG_WE_TICK: {
+            if (!st->active) return 0;
+            st->progress += info->delta / st->duration_ms;
+            if (st->progress >= 1.0f) {
+                st->progress = 0.0f;
+                st->active = 0;
+                return 0;                      // 动画结束，不再要帧
+            }
+            return 1;                          // 还要下一帧
+        }
+
+        case ALG_WE_KEY_DOWN:
+            if (info->key == ALG_KEY_SPACE || info->key == ALG_KEY_ENTER) {
+                ++st->activations;
+                std::snprintf(g_status_buffer, sizeof(g_status_buffer),
+                              "自定义控件被键盘激活 %d 次", st->activations);
+                alg_widget_set_text(g_status, g_status_buffer);
+                return 1;                      // 已处理，不让默认逻辑再走一遍
+            }
+            return 0;
+
+        case ALG_WE_ACTIVATE:
+            ++st->activations;
+            std::snprintf(g_status_buffer, sizeof(g_status_buffer),
+                          "自定义控件被激活 %d 次（同一个 alg_widget_* API 体系）", st->activations);
+            alg_widget_set_text(g_status, g_status_buffer);
+            return 1;
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+
+            // 画布坐标 = 窗口坐标：控件用 alg_widget_get_bounds 拿自己的矩形
+            const alg_rect b = alg_widget_get_bounds(self);
+            const alg_rect body{b.x, b.y, b.w, b.h};
+
+            alg_canvas_fill_round_rect(canvas, &body, st->radius,
+                                       st->active ? st->bg_pressed : st->bg);
+
+            if (st->active) {
+                // 尺寸 out_cubic（扩张快收尾缓） + 淡出 in_cubic —— 与 易语言 版同一套思路。
+                // 区别：那边预渲染一张 PNG 圆再贴图，这里直接画矢量椭圆（无图片素材、任意 DPI 清晰）
+                const float t_size = alg_easing_out_cubic(st->progress);
+                const float t_fade = alg_easing_in_cubic(st->progress);
+
+                alg_color rc = st->ripple;
+                const float alpha = static_cast<float>(rc.a) * (1.0f - t_fade);
+                if (alpha >= 1.0f) {
+                    rc.a = static_cast<uint8_t>(alpha > 255.0f ? 255.0f : alpha);
+                    const float max_r = farthest_corner(st->x, st->y, b.w, b.h);
+                    const float r = max_r * t_size;
+                    const alg_rect circle{b.x + st->x - r, b.y + st->y - r, r * 2.0f, r * 2.0f};
+
+                    // 必须裁剪：否则涟漪会画到控件外面
+                    alg_canvas_push_clip_round_rect(canvas, &body, st->radius);
+                    alg_canvas_fill_ellipse(canvas, &circle, rc);
+                    alg_canvas_pop_clip(canvas);
+                }
+            }
+
+            alg_canvas_stroke_round_rect(canvas, &body, st->radius,
+                                        alg_color{120, 170, 240, 160}, 1.0f);
+            alg_canvas_draw_text(canvas, self, st->label, &body, st->text_color,
+                                 ALG_ALIGN_CENTER, ALG_VALIGN_MIDDLE);
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    install_crash_handler();
     const bool self_test = (argc > 1 && std::strcmp(argv[1], "--selftest") == 0);
 
     alg_engine_desc engine_desc{};
@@ -55,11 +259,16 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // 运行期查询后端能力（而不是靠 #ifdef）：彩色 emoji / GPU / 帧调度
+    alg_backend_info info{};
+    info.struct_size = sizeof(info);
+    alg_engine_backend_info(engine, &info);
+
     alg_window_desc window_desc{};
     window_desc.struct_size = sizeof(window_desc);
-    window_desc.title_utf8 = "AlGUI v0.2 — 按钮状态 / 几何 / 渐变 / 焦点键盘";
-    window_desc.width = 880;
-    window_desc.height = 430;
+    window_desc.title_utf8 = "AlGUI v0.3 — 内置按钮 + 自定义控件（纯 C ABI 扩展）";
+    window_desc.width = 900;
+    window_desc.height = 470;
 
     alg_window* window = alg_window_create(engine, &window_desc);
     if (window == nullptr) {
@@ -75,50 +284,42 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const float bw = 168.0f;
+    const float bw = 180.0f;
     const float bh = 44.0f;
 
-    // ---- 标题 + emoji（顺带验证 UTF-8 → UTF-16 边界与彩色 emoji） ----
-    const alg_rect title_rect{28.0f, 18.0f, 824.0f, 26.0f};
+    const alg_rect title_rect{28.0f, 16.0f, 844.0f, 26.0f};
     alg_widget* title = alg_label_create(root, &title_rect,
-                                         "AlGUI v0.2 — 按钮：状态调色板 / 圆角 / 边框 / 渐变 / 选中态 / 焦点键盘");
+                                         "AlGUI v0.3 — 上排/下排是内置按钮；右下那个是【纯 C ABI 注册的自定义控件】");
     alg_widget_set_font_size(title, 15.5f);
 
-    const alg_rect emoji_rect{28.0f, 48.0f, 824.0f, 24.0f};
-    alg_widget* emoji = alg_label_create(root, &emoji_rect, "中文与 emoji 混排：😀 🚀 ✨ 🧩 —— 非 BMP 码点走代理对");
+    const alg_rect emoji_rect{28.0f, 46.0f, 844.0f, 24.0f};
+    alg_widget* emoji = alg_label_create(root, &emoji_rect, "中文与 emoji：😀 🚀 ✨ 🧩 —— 非 BMP 走代理对");
     alg_widget_set_font_size(emoji, 13.5f);
     alg_widget_set_text_color(emoji, alg_color{190, 196, 208, 255});
 
-    // ---- 状态画廊：每个按钮摆成一种状态 ----
+    // ---- 内置按钮 ----
     alg_widget* b_normal   = add_button(root, 28.0f,  92.0f, bw, bh, "正常");
-    alg_widget* b_hover    = add_button(root, 210.0f, 92.0f, bw, bh, "悬停");
-    alg_widget* b_pressed  = add_button(root, 392.0f, 92.0f, bw, bh, "按下");
-    alg_widget* b_checked  = add_button(root, 574.0f, 92.0f, bw, bh, "选中");
+    alg_widget* b_hover    = add_button(root, 224.0f, 92.0f, bw, bh, "悬停");
+    alg_widget* b_pressed  = add_button(root, 420.0f, 92.0f, bw, bh, "按下");
+    alg_widget* b_checked  = add_button(root, 616.0f, 92.0f, bw, bh, "选中");
+    alg_widget* b_disabled = add_button(root, 812.0f, 92.0f, 60.0f, bh, "禁");
 
-    alg_widget* b_disabled = add_button(root, 28.0f,  148.0f, bw, bh, "禁用");
-    alg_widget* b_gradient = add_button(root, 210.0f, 148.0f, bw, bh, "渐变背景");
-    alg_widget* b_rounded  = add_button(root, 392.0f, 148.0f, bw, bh, "大圆角 + 边框");
-    alg_widget* b_keyboard = add_button(root, 574.0f, 148.0f, bw, bh, "键盘聚焦");
+    alg_widget* b_gradient = add_button(root, 28.0f,  148.0f, bw, bh, "渐变背景");
+    alg_widget* b_rounded  = add_button(root, 224.0f, 148.0f, bw, bh, "大圆角 + 边框");
+    alg_widget* b_keyboard = add_button(root, 420.0f, 148.0f, bw, bh, "键盘聚焦");
 
-    // 选中态：checkable + checked（对应 ExDUIR 的 CHECKBUTTON / XCGUI 的 bCheck）
     alg_button_set_checkable(b_checked, 1);
     alg_button_set_checked(b_checked, 1);
-
-    // 禁用态
     alg_widget_set_enabled(b_disabled, 0);
 
-    // 渐变背景（竖直），对应 ExDUIR 的 CRBKGBEGIN/CRBKGBEGIN 线性渐变
     {
         alg_button_theme theme;
         alg_button_get_default_theme(&theme);
         theme.bg_gradient_begin = alg_color{70, 132, 214, 255};
         theme.bg_gradient_end   = alg_color{36, 62, 120, 255};
-        theme.gradient_axis     = 0;
         theme.radius            = 10.0f;
         alg_button_set_theme(b_gradient, &theme);
     }
-
-    // 大圆角 + 边框 + 水平渐变
     {
         alg_button_theme theme;
         alg_button_get_default_theme(&theme);
@@ -132,64 +333,133 @@ int main(int argc, char** argv) {
         alg_button_set_theme(b_rounded, &theme);
     }
 
-    // 点击回调挂到所有按钮上（含键盘激活路径）
-    alg_widget* all_buttons[] = {b_normal, b_hover, b_pressed, b_checked,
-                                 b_disabled, b_gradient, b_rounded, b_keyboard};
-    for (alg_widget* b : all_buttons) {
-        alg_widget_on_click(b, &on_click, nullptr);
-    }
+    alg_widget* builtin_buttons[] = {b_normal, b_hover, b_pressed, b_checked,
+                                     b_disabled, b_gradient, b_rounded, b_keyboard};
+    for (alg_widget* b : builtin_buttons) alg_widget_on_click(b, &on_click, nullptr);
 
-    const alg_rect status_rect{28.0f, 206.0f, 824.0f, 26.0f};
-    g_status = alg_label_create(root, &status_rect, "尚未点击");
+    // ---- B) 自定义控件：注册类 → 创建实例（全程只用公共 ABI）----
+    alg_widget_class ripple_class{};
+    ripple_class.struct_size = sizeof(ripple_class);
+    ripple_class.class_name_utf8 = "ripple_button";
+    ripple_class.user_data_size = sizeof(RippleButtonState);   // 每实例私有数据（cbObjextra）
+    ripple_class.flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE;
+    ripple_class.cursor = ALG_CURSOR_HAND;
+    ripple_class.proc = &ripple_proc;
+    ripple_class.user = nullptr;
+
+    const int registered = alg_widget_class_register(engine, &ripple_class);
+
+    const alg_rect ripple_rect{616.0f, 148.0f, bw, bh};
+    alg_widget* ripple = registered ? alg_widget_create_ex(root, "ripple_button", &ripple_rect) : nullptr;
+    if (auto* st = static_cast<RippleButtonState*>(ripple ? alg_widget_user_data(ripple) : nullptr)) {
+        st->label[0] = '\0';
+        std::snprintf(st->label, sizeof(st->label), "点我（自定义）");
+    }
+    alg_widget_set_font_size(ripple, 15.0f);
+
+    const alg_rect status_rect{28.0f, 206.0f, 844.0f, 26.0f};
+    g_status = alg_label_create(root, &status_rect, "尚未交互");
     alg_widget_set_text_color(g_status, alg_color{150, 214, 170, 255});
 
-    const alg_rect hint_rect{28.0f, 244.0f, 824.0f, 160.0f};
+    std::snprintf(g_backend_buffer, sizeof(g_backend_buffer),
+                  "渲染后端: %s ｜ 能力: %s%s%s%s",
+                  info.name,
+                  (info.flags & ALG_CAP_GPU) ? "GPU " : "",
+                  (info.flags & ALG_CAP_COLOR_EMOJI) ? "彩色emoji " : "",
+                  (info.flags & ALG_CAP_TIMERS) ? "帧调度 " : "",
+                  (info.flags & ALG_CAP_DPI_AWARE) ? "DPI感知" : "");
+    const alg_rect backend_rect{28.0f, 234.0f, 844.0f, 24.0f};
+    g_backend_label = alg_label_create(root, &backend_rect, g_backend_buffer);
+    alg_widget_set_font_size(g_backend_label, 13.0f);
+    alg_widget_set_text_color(g_backend_label, alg_color{140, 190, 230, 255});
+
+    const alg_rect hint_rect{28.0f, 268.0f, 844.0f, 170.0f};
     alg_widget* hint = alg_label_create(root, &hint_rect,
-        "自检时被注入状态：悬停=鼠标移入 / 按下=鼠标按下未抬起 / 选中=set_checked / 禁用=set_enabled(0) / 键盘聚焦=Tab 焦点环 + 空格激活\n"
-        "对照实现：ExDUIR 的 BUTTONEX_PROP_CRBKG*/CRBORDER*/RADIUS/STROKEWIDTH/渐变 与 FOCUSABLE|TABSTOP；\n"
-        "XCGUI 的 XBtn_SetCheck / EnableCursorHand / SetOffset / SetFocus-KillFocus 事件。\n"
-        "尚未做（需要图像层）：状态图片、九宫格拉伸、图标、多帧动画、Tooltip、主题包与 JSON/CSS 声明式层。");
+        "自定义控件只用了这些公共 ABI：alg_widget_class_register / alg_widget_create_ex / alg_widget_user_data /\n"
+        "alg_widget_request_frame / alg_canvas_*（填充·圆角·渐变·椭圆·裁剪栈·文本）/ alg_easing_* —— 内核一行未改。\n"
+        "对照 易语言 版 Md按钮2_Ex：点击点取自 PointerDown 的局部坐标；动画由 request_frame 帧调度驱动\n"
+        "（Win32 用 SetTimer、X11 用 select 超时）；那边预渲染 PNG 圆，这里直接矢量画椭圆。\n"
+        "事件、宏、配置也都归一到平台无关层：core 不认识 WM_* / XEvent，平台差异通过 alg_backend_info 在运行期查询。");
     alg_widget_set_font_size(hint, 13.0f);
     alg_widget_set_text_wrap(hint, 1);
     alg_widget_set_text_color(hint, alg_color{128, 134, 148, 255});
 
     int exit_code = 0;
     if (self_test) {
-        // 1) 悬停：鼠标移入"悬停"按钮
-        alg_window_inject_mouse(window, 0, 210.0f + bw * 0.5f, 92.0f + bh * 0.5f);
-        // 2) 按下：在"按下"按钮上按下但不抬起（悬停仍留在上一个按钮）
-        alg_window_inject_mouse(window, 1, 392.0f + bw * 0.5f, 92.0f + bh * 0.5f);
-        // 3) 键位聚焦 + 空格激活（同时验证焦点环与键盘激活）
+        // 1) 内置按钮：悬停 / 按下（不抬起）
+        alg_window_inject_mouse(window, 0, 224.0f + bw * 0.5f, 92.0f + bh * 0.5f);
+        alg_window_inject_mouse(window, 1, 420.0f + bw * 0.5f, 92.0f + bh * 0.5f);
+
+        // 2) 键盘：聚焦 + 空格激活 + Tab 导航
         alg_widget_set_focus(b_keyboard);
         alg_window_inject_key(window, ALG_KEY_SPACE, 0);
-        const int clicks_after_space = g_clicks;
-
-        // 4) Tab 导航：可聚焦控件应依次轮转
         alg_widget* before_tab = alg_window_focused_widget(window);
         alg_window_inject_key(window, ALG_KEY_TAB, 0);
         alg_widget* after_tab = alg_window_focused_widget(window);
-        alg_window_inject_key(window, ALG_KEY_TAB, 1);          // Shift+Tab 回退
+        alg_window_inject_key(window, ALG_KEY_TAB, 1);
         alg_widget* after_shift_tab = alg_window_focused_widget(window);
+        alg_widget_set_focus(b_keyboard);
 
-        std::printf("[AlGUI] 自检: 空格激活次数=%d, Tab %s -> %s, Shift+Tab 回到 %s\n",
-                    clicks_after_space,
+        // 3) 自定义控件：按下 → 推进若干帧 → 涟漪应当可见
+        const float rx = ripple_rect.x + 40.0f;
+        const float ry = ripple_rect.y + 22.0f;
+        const int builtin_after_space = g_builtin_clicks;
+        alg_window_inject_mouse(window, 0, rx, ry);      // move
+        alg_window_inject_mouse(window, 1, rx, ry);      // down
+        for (int i = 0; i < 6; ++i) {
+            alg_window_inject_tick(window, 16.0f);       // ≈96ms，涟漪应当可见
+        }
+        const auto* ripple_state = static_cast<const RippleButtonState*>(
+            ripple ? alg_widget_user_data(ripple) : nullptr);
+        const int ripple_progress_ok = ripple_state != nullptr && ripple_state->active &&
+                                       ripple_state->progress > 0.1f;
+
+        const char* output = "algui_selftest.png";
+
+        // 4) 句柄表专项验证：失效句柄 / 类型错用 / 槽位复用 都应被确定性拒绝
+        const alg_rect temp_rect{28.0f, 444.0f, 200.0f, 18.0f};
+        alg_widget* doomed = alg_label_create(root, &temp_rect, "临时控件");
+        alg_widget_destroy(doomed);
+        const int kind_after_destroy = alg_widget_kind_of(doomed);
+
+        // 再建一个：槽位很可能被复用，但世代号不同 —— 旧句柄必须仍然失效（防 ABA）
+        alg_widget* reused = alg_label_create(root, &temp_rect, "复用槽位");
+        alg_widget_set_visible(reused, 0);
+        const int kind_of_stale_after_reuse = alg_widget_kind_of(doomed);
+
+        // 类型错用：把窗口句柄当控件句柄用
+        const int kind_of_window_handle =
+            alg_widget_kind_of(reinterpret_cast<alg_widget*>(window));
+
+        alg_widget_set_text(doomed, "不该生效");      // 无效句柄：应被静默拒绝，不崩
+        const bool stale_rejected = (kind_after_destroy == -1) && (kind_of_stale_after_reuse == -1);
+        const bool type_rejected = (kind_of_window_handle == -1);
+
+        const int ok = alg_window_render_to_png(window, output, 0, 0);
+
+        std::printf("[AlGUI] 后端: %s (flags=0x%X)\n", info.name, info.flags);
+        std::printf("[AlGUI] 内置按钮: 空格激活=%d, Tab %s -> %s, Shift+Tab 回到 %s\n",
+                    builtin_after_space,
                     before_tab == after_tab ? "未移动(异常)" : "已移动",
                     after_tab == after_shift_tab ? "未回退(异常)" : "已回退",
                     after_shift_tab == before_tab ? "原控件" : "其他控件");
-
-        // 复位到键盘聚焦按钮，让截图里的焦点环落在预期的控件上
-        alg_widget_set_focus(b_keyboard);
-
-        const char* output = "algui_selftest.png";
-        const int ok = alg_window_render_to_png(window, output, 0, 0);
-        std::printf("[AlGUI] 自检: 点击次数=%d, 离屏渲染%s -> %s\n", g_clicks, ok ? "成功" : "失败", output);
+        std::printf("[AlGUI] 自定义控件: 注册=%d, 实例=%s, 涟漪进行中=%s (progress=%.2f)\n",
+                    registered, ripple ? "是" : "否", ripple_progress_ok ? "是" : "否",
+                    ripple_state ? ripple_state->progress : 0.0f);
+        std::printf("[AlGUI] 句柄表: 销毁后 kind=%d, 槽位复用后旧句柄 kind=%d, 窗口句柄当控件用 kind=%d → %s\n",
+                    kind_after_destroy, kind_of_stale_after_reuse, kind_of_window_handle,
+                    (stale_rejected && type_rejected) ? "全部被拒绝 ✔" : "拒绝逻辑异常 ✘");
+        std::printf("[AlGUI] 离屏渲染%s -> %s\n", ok ? "成功" : "失败", output);
 
         const bool tab_ok = (before_tab != after_tab) && (after_shift_tab == before_tab);
-        if (!ok || g_clicks < 1 || !tab_ok) exit_code = 2;
+        if (!ok || g_builtin_clicks < 1 || !tab_ok || !ripple_progress_ok ||
+            !stale_rejected || !type_rejected) {
+            exit_code = 2;
+        }
     } else {
         alg_window_show(window);
         const int rc = alg_run(engine);
-        std::printf("[AlGUI] 消息循环结束, rc=%d, 点击次数=%d\n", rc, g_clicks);
+        std::printf("[AlGUI] 消息循环结束, rc=%d\n", rc);
         exit_code = rc;
     }
 

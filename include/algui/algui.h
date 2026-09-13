@@ -164,6 +164,9 @@ typedef struct alg_button_theme {
 
     float     press_offset_x, press_offset_y;     /* 按下时内容偏移（按下手感） */
     float     text_padding_x;                     /* 文本左右内边距 */
+
+    alg_color ripple;                             /* 涟漪颜色（含自身 alpha） */
+    float     ripple_duration_ms;                 /* 涟漪时长，<=0 → 380ms */
 } alg_button_theme;
 
 ALG_API void ALG_CALL alg_button_get_default_theme(alg_button_theme* out_theme);
@@ -184,6 +187,110 @@ ALG_API void ALG_CALL alg_widget_set_cursor(alg_widget* widget, alg_cursor curso
 
 /* ---- 测试钩子：注入按键（用于无头验证 Tab/空格 激活路径） -------------- */
 ALG_API void ALG_CALL alg_window_inject_key(alg_window* window, alg_key key, int shift);
+ALG_API void ALG_CALL alg_window_inject_tick(alg_window* window, float dt_ms);
+
+/* ==========================================================================
+ *  下面这一整段是"不改内核就能扩控件"所需要的全部东西
+ *  —— 自定义控件只用这些公共函数即可绘制、收事件、跑动画
+ * ========================================================================*/
+
+/* ---- 画布：后端无关的不透明句柄（内部是 D2D 设备上下文 / Cairo 上下文） -- */
+typedef struct alg_canvas alg_canvas;
+
+ALG_API void ALG_CALL alg_canvas_clear(alg_canvas* canvas, alg_color color);
+ALG_API void ALG_CALL alg_canvas_fill_rect(alg_canvas* canvas, const alg_rect* rect, alg_color color);
+ALG_API void ALG_CALL alg_canvas_fill_round_rect(alg_canvas* canvas, const alg_rect* rect,
+                                                float radius, alg_color color);
+ALG_API void ALG_CALL alg_canvas_stroke_round_rect(alg_canvas* canvas, const alg_rect* rect,
+                                                  float radius, alg_color color, float width);
+ALG_API void ALG_CALL alg_canvas_fill_round_rect_gradient(alg_canvas* canvas, const alg_rect* rect,
+                                                         float radius, alg_color begin,
+                                                         alg_color end, int32_t horizontal);
+ALG_API void ALG_CALL alg_canvas_fill_ellipse(alg_canvas* canvas, const alg_rect* rect, alg_color color);
+/* 裁剪栈：成对使用（涟漪等效果必须裁到圆角内，否则溢出边界） */
+ALG_API void ALG_CALL alg_canvas_push_clip_round_rect(alg_canvas* canvas, const alg_rect* rect, float radius);
+ALG_API void ALG_CALL alg_canvas_pop_clip(alg_canvas* canvas);
+/* 文本：字体族/字号/粗斜体取自 owner 控件（用 alg_widget_set_font_size 等设置） */
+ALG_API void   ALG_CALL alg_canvas_draw_text(alg_canvas* canvas, alg_widget* owner,
+                                            const char* text_utf8, const alg_rect* rect,
+                                            alg_color color, alg_halign h, alg_valign v);
+ALG_API alg_size ALG_CALL alg_canvas_measure_text(alg_canvas* canvas, alg_widget* owner,
+                                                 const char* text_utf8, float max_width);
+
+/* ---- 控件级事件与可注册控件类（对应 ExDUIR 的 Ex_ObjRegister + ClsPROC） -- */
+typedef enum alg_widget_event {
+    ALG_WE_PAINT = 0,      /* info->canvas 有效，控件自己画自己 */
+    ALG_WE_POINTER_DOWN,   /* info->x / info->y 为控件内局部坐标 */
+    ALG_WE_POINTER_UP,
+    ALG_WE_POINTER_MOVE,
+    ALG_WE_POINTER_LEAVE,
+    ALG_WE_KEY_DOWN,       /* info->key + 修饰键（仅焦点控件） */
+    ALG_WE_TICK,           /* info->delta = dt(ms)；返回非 0 = 还需下一帧 */
+    ALG_WE_ACTIVATE,       /* 点击 / 空格 / 回车 触发的激活 */
+    ALG_WE_DESTROY,        /* 即将销毁：在这里释放自定义资源 */
+    /* 实例初始化（对应 ExDUIR 的 WM_CREATE、易语言的 #事件_创建）。
+       重要：user_data 是**零初始化的原始内存**，C++ 默认成员初始化器不会执行，
+       自定义状态请在这里初始化。
+       事件 id 是稳定编号，不代表时间顺序。 */
+    ALG_WE_INIT
+} alg_widget_event;
+
+typedef struct alg_widget_event_info {
+    alg_canvas* canvas;       /* 仅 ALG_WE_PAINT 有效 */
+    float       x, y;         /* 控件内局部坐标 */
+    int32_t     key;          /* alg_key */
+    int32_t     shift, ctrl, alt;
+    float       delta;        /* ALG_WE_TICK 的帧间隔(ms) */
+} alg_widget_event_info;
+
+/* 控件过程：返回非 0 表示"已处理"；ALG_WE_TICK 返回非 0 表示"还要下一帧" */
+typedef int32_t (ALG_CALL *alg_widget_proc)(alg_widget* self, int32_t event,
+                                            const alg_widget_event_info* info, void* user);
+
+#define ALG_WCF_INTERACTIVE 0x1u   /* 参与鼠标命中 */
+#define ALG_WCF_FOCUSABLE   0x2u   /* 可聚焦（Tab 导航 + 收键盘） */
+
+typedef struct alg_widget_class {
+    uint32_t        struct_size;      /* = sizeof(alg_widget_class) */
+    const char*     class_name_utf8;
+    uint32_t        user_data_size;   /* 每实例私有字节数（ExDUIR 的 cbObjextra） */
+    uint32_t        flags;            /* ALG_WCF_* */
+    int32_t         cursor;           /* alg_cursor */
+    alg_widget_proc proc;
+    void*           user;
+} alg_widget_class;
+
+ALG_API int32_t     ALG_CALL alg_widget_class_register(alg_engine* engine, const alg_widget_class* cls);
+/* 注册过同名类之后，用类名创建实例（返回的句柄就是普通 alg_widget，所有通用 API 都能用） */
+ALG_API alg_widget* ALG_CALL alg_widget_create_ex(alg_widget* parent, const char* class_name_utf8,
+                                                 const alg_rect* rect);
+/* 每实例私有数据（大小 = 类定义里的 user_data_size），自定义控件在这里放自己的状态 */
+ALG_API void*       ALG_CALL alg_widget_user_data(alg_widget* widget);
+ALG_API alg_rect    ALG_CALL alg_widget_get_bounds(alg_widget* widget);
+ALG_API const char* ALG_CALL alg_widget_get_text(alg_widget* widget);
+/* 让控件要下一帧（动画）—— 内部用平台定时器/select 超时驱动 */
+ALG_API void        ALG_CALL alg_widget_request_frame(alg_widget* widget, float delay_ms);
+
+/* ---- 缓动（自定义动画直接用；对应 ExDUIR 的 Easing 库） ---------------- */
+ALG_API float ALG_CALL alg_easing_linear(float t);
+ALG_API float ALG_CALL alg_easing_in_cubic(float t);
+ALG_API float ALG_CALL alg_easing_out_cubic(float t);
+ALG_API float ALG_CALL alg_easing_in_out_quad(float t);
+ALG_API float ALG_CALL alg_easing_out_back(float t);
+
+/* ---- 后端能力：把平台差异做成运行期数据，而不是散落的 #ifdef ---------- */
+#define ALG_CAP_GPU         0x1u
+#define ALG_CAP_COLOR_EMOJI 0x2u
+#define ALG_CAP_TIMERS      0x4u   /* 支持动画帧调度 */
+#define ALG_CAP_DPI_AWARE   0x8u
+
+typedef struct alg_backend_info {
+    uint32_t struct_size;      /* = sizeof(alg_backend_info) */
+    char     name[64];         /* 形如 "direct2d-1.1 + directwrite + win32 + comctl32 v6" */
+    uint32_t flags;            /* ALG_CAP_* */
+} alg_backend_info;
+
+ALG_API int32_t ALG_CALL alg_engine_backend_info(const alg_engine* engine, alg_backend_info* out_info);
 
 /* ---- 线程与 DPI -------------------------------------------------------- */
 /* 所有 UI 调用必须在创建引擎的那个线程上；跨线程请自行 PostMessage 回主线程 */

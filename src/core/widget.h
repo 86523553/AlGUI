@@ -10,7 +10,8 @@
 // ============================================================================
 #pragma once
 
-#include "core/abi_types.h"
+#include "core/event.h"
+#include "core/handles.h"
 #include "core/text.h"
 #include "core/types.h"
 
@@ -25,9 +26,9 @@ class Canvas;
 class Engine;
 class Window;
 
-enum class WidgetKind { Container, Label, Button };
+enum class WidgetKind { Container, Label, Button, Custom };
 
-class Widget : public alg_widget {
+class Widget {
 public:
     Widget(Engine& engine, WidgetKind kind);
     virtual ~Widget();
@@ -92,11 +93,23 @@ public:
     // ---- 绘制与命中 ----
     void paint_tree(Canvas& c);
     virtual void paint(Canvas& c) { (void)c; }
-    /// 返回最深处接受鼠标的控件；都不命中则 nullptr
+    /// 返回最深处**接受鼠标**的控件（用于按下/焦点/光标）；都不命中则 nullptr
     Widget* hit_test(float x, float y);
+    /// 返回最深处**任意可见**控件（用于 PointerMove/Leave 投递到所有控件）
+    Widget* hit_test_any(float x, float y);
     /// 是否接受鼠标（Button = true，Label/Container = false）
     virtual bool interactive() const noexcept { return false; }
+    /// 控件级事件（局部坐标）。返回 true 表示已处理；
+    /// 自定义控件类在这里收全部事件 —— 内置控件也可以按需重写
+    virtual bool on_widget_event(const WidgetEventInfo& info) { (void)info; return false; }
 
+    // ---- 动画 ----
+    /// 推进动画；返回 true 表示"还需要下一帧"（由 Window 负责续帧）
+    virtual bool tick(float dt_ms) { (void)dt_ms; return false; }
+    /// 递归推帧，返回子树里是否还有动画在跑
+    bool tick_tree(float dt_ms);
+    /// 请求下一帧（默认约 60fps）—— 动画控件在状态变化时调用
+    void request_frame(float delay_ms = 16.0f);
     // ---- 事件 ----
     using ClickHandler = std::function<void(Widget&)>;
     void on_click(ClickHandler fn) { on_click_ = std::move(fn); }
@@ -105,6 +118,8 @@ public:
     virtual bool activate();
 
     uint64_t id() const noexcept { return id_; }
+    /// 对外句柄（索引 + 世代 + 类型标签）：ABI 层唯一对外的身份，不是地址
+    Handle handle() const noexcept { return handle_; }
 
 protected:
     Engine&   engine_;
@@ -134,6 +149,7 @@ protected:
 
     ClickHandler on_click_{};
     const uint64_t id_ = 0;
+    Handle handle_ = kInvalidHandle;
 };
 
 } // namespace alg

@@ -193,7 +193,75 @@ Linux 首次出图时，**按钮上显示的是标签的文字**。原因：Linu
 
 ---
 
-## 七、验证
+## 七、ABI 设计规则（都有踩坑记录作背书）
+
+这一节的每一条都是"先踩了坑才写下来的"。
+
+### 1. 句柄是"索引 + 世代 + 类型标签"，不是地址
+
+对照 ExDUIR 的 `HandleTable` + `_handle_validate`。裸指针当句柄有三个问题：
+
+| 问题 | 裸指针 | 句柄表 |
+|---|---|---|
+| 销毁后再用 | 内存可能被复用 → **旧句柄悄悄指向新对象**（ABA） | 世代号自增 → 旧句柄永久失效 |
+| 类型混用 | C 侧强转即可骗过编译器 | 类型标签校验 → 确定性拒绝 |
+| 信息泄漏 | 暴露真实地址 | 只暴露编号 |
+
+实现见 `src/core/handles.h`：低 24 位索引、8 位类型标签、高 32 位世代。
+自检里专门验证三种情况都返回 -1 且不崩：
+
+```
+[AlGUI] 句柄表: 销毁后 kind=-1, 槽位复用后旧句柄 kind=-1, 窗口句柄当控件用 kind=-1 → 全部被拒绝 ✔
+```
+
+### 2. 内部类型**不继承**公共句柄类型
+
+早期实现让 `class Widget : public alg_widget`、`class Canvas : public alg_canvas`，
+想着"ABI 层用 static_cast 上行转换更安全"。**结果是崩溃**：
+
+`Canvas` 的空基类 `alg_canvas` 并不在偏移 0（vfptr 在前，空基被排到 +8），
+一处图省事的 `reinterpret_cast<alg_canvas*>` 跳过了偏移调整，回到 ABI 侧再 `static_cast`
+就指回了对象起始处的 **Surface 子对象**，于是拿到 Surface 的虚表（正好 8 项），
+`draw_text` 落到表外空槽 → **跳到地址 0**。
+
+现在：内部类型一律是普通 C++ 类（不继承句柄类型），句柄就是对象地址，两侧一律 `reinterpret_cast`。
+**继承与虚函数留作库内部实现便利，绝不进入 ABI 契约** —— 这也正是 Rust/Zig 把动态派发
+做成"显式函数指针表"的原因：编译器生成的虚表布局不能当跨模块/跨语言的接口。
+
+### 3. 宏 / 配置 / 事件都归一到平台无关层
+
+| 项 | 做法 |
+|---|---|
+| 事件消息 | `Event{kind, 负载}` 单一入口 `on_event()`；平台后端只写"原生消息 → Event"的翻译表，**core 不认识 WM_\*/XEvent** |
+| 平台差异 | 编译期只保留 ABI 必需的导出宏/调用约定；其余（GPU、彩色 emoji、帧调度、DPI）变成**运行期可查询的 `Capabilities`**（`alg_engine_backend_info`） |
+| 时钟 | `request_frame(ms)` / `cancel_frame()`：Win32 用 `SetTimer`，X11 用 `select` 超时，语义统一为"一次一帧" |
+
+### 4. 扩展控件：一个 proc + 每实例私有数据
+
+对照 ExDUIR 的 `Ex_ObjRegister`（类名 + `cbObjextra` + `ClsPROC`），但事件负载是
+**带类型的结构体**，不是把参数塞进 `wParam/lParam` 再取高低位：
+
+```c
+alg_widget_class cls = { .class_name_utf8 = "ripple_button",
+                         .user_data_size  = sizeof(MyState),   /* cbObjextra */
+                         .flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE,
+                         .proc  = &my_proc };
+alg_widget_class_register(engine, &cls);
+alg_widget* w = alg_widget_create_ex(root, "ripple_button", &rect);
+MyState* st = alg_widget_user_data(w);
+```
+
+`proc` 收全部事件（`PAINT` / `POINTER_*` / `KEY_DOWN` / `TICK` / `ACTIVATE` / `INIT` / `DESTROY`），
+绘制走公共 `alg_canvas_*`（填充·圆角·渐变·椭圆·裁剪栈·文本）。
+
+**`INIT` 事件是必须的**：`user_data` 是**零初始化的原始内存**，C++ 的默认成员初始化器
+**不会执行**（这是第二个真 bug：演示的涟漪按钮把 `duration_ms` 当 380 用，
+实际是 0，`progress += dt/0` 直接变成 inf，动画当场结束）。
+初始化逻辑请写在 `INIT` 里 —— 它对应 ExDUIR 的 `WM_CREATE`、易语言的 `#事件_创建`。
+
+---
+
+## 八、验证
 
 ```cmd
 build\Release\algui_demo.exe --selftest
@@ -244,7 +312,7 @@ X11 的 `X.h` 里 `#define None 0L`，于是 C++ 的 `Key::None` 在 Linux 侧�
 
 ---
 
-## 八、文本策略细节
+## 九、文本策略细节
 
 * ABI：`const char*`（NUL 结尾），内核 `TextStore` 存 UTF-8 + `revision`。
 * 边界：`TextStore::utf16()` 首次调用做转换并缓存；`revision` 变化即失效。
@@ -256,7 +324,7 @@ X11 的 `X.h` 里 `#define None 0L`，于是 C++ 的 `Key::None` 在 Linux 侧�
 
 ---
 
-## 九、Roadmap
+## 十、Roadmap
 
 | 版本 | 内容 |
 |---|---|

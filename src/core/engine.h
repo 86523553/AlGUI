@@ -7,13 +7,15 @@
 // ============================================================================
 #pragma once
 
-#include "core/abi_types.h"
+#include "core/event.h"
+#include "core/handles.h"
 #include "core/types.h"
+#include "core/widget_class.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace alg {
@@ -28,7 +30,7 @@ struct EngineConfig {
     float       default_font_size = 14.0f;
 };
 
-class Engine : public alg_engine {
+class Engine {
 public:
     Engine();
     ~Engine();
@@ -46,14 +48,19 @@ public:
     Platform&      platform() const noexcept { return *platform_; }
     const EngineConfig& config() const noexcept { return cfg_; }
 
-    // ---- 句柄校验：ABI 层靠这两个注册表拦住野指针 ----
-    void register_widget(Widget* w) { widgets_.insert(w); }
-    void unregister_widget(Widget* w) { widgets_.erase(w); }
-    bool is_valid_widget(const Widget* w) const { return w != nullptr && widgets_.count(w) != 0; }
+    // ---- 句柄：对外只给编号，不给地址 ----
+    Handle handle() const noexcept { return handle_; }
+
+    // ---- 控件类注册表（第三方扩展点，对应 ExDUIR 的 Ex_ObjRegister）----
+    bool register_widget_class(WidgetClassDef def, std::string& err);
+    const WidgetClassDef* find_widget_class(const std::string& name) const;
+    Widget* create_widget_of_class(const std::string& class_name, Widget* parent, const RectF& rect);
+
+    // ---- 后端能力（运行期数据，替代散落的 #ifdef）----
+    Capabilities capabilities() const;
 
     Window* create_window(const std::string& title_utf8, int width, int height);
     void    destroy_window(Window* w);
-    bool    is_valid_window(const Window* w) const;
 
     int  run();
     void quit();
@@ -64,8 +71,11 @@ private:
     std::unique_ptr<Platform>      platform_;
     std::unique_ptr<RenderBackend> render_;
     std::vector<std::unique_ptr<Window>> windows_;
-    std::unordered_set<const Widget*>    widgets_;
+    std::unordered_map<std::string, WidgetClassDef> widget_classes_;
+    std::string             backend_label_{};
+    Capabilities            capabilities_{};
     std::string             error_{};
+    Handle                  handle_ = kInvalidHandle;
     bool                    initialized_ = false;
 };
 

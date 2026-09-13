@@ -1,15 +1,16 @@
 // ============================================================================
 //  后端抽象层（AlGUI 的核心架构接缝）
 //
-//  规则：这个文件里**不允许**出现 windows.h / d2d1.h / HWND / IUnknown /
-//  IDWriteTextLayout 等任何具体后端的类型。所有后端实现（目前的 D2D+Win32，
-//  将来的 Skia+X11）都只实现这里的纯虚接口。
+//  规则：这个文件里**不允许**出现 windows.h / d2d1.h / X11 / HWND / IUnknown /
+//  IDWriteTextLayout 等任何具体后端的类型。所有后端实现（Windows 的 D2D+Win32、
+//  Linux 的 Cairo+X11，将来的 Skia）都只实现这里的纯虚接口。
 //
 //  这正是 ExDUIR 的教训：它在内部已经抽象出 Canvas/Wnd，却把 ID2D1DeviceContext
 //  和 HWND 漏进了公共签名，于是"可替换后端"变成空话。这里从接口处就锁死。
 // ============================================================================
 #pragma once
 
+#include "core/event.h"
 #include "core/text.h"
 #include "core/types.h"
 
@@ -24,7 +25,9 @@ struct TextRun {
     const TextStyle* style = nullptr;
 };
 
-/// 绘制画布：所有坐标是**像素**（v0.1 不做逻辑坐标系缩放），左上角为原点
+/// 绘制画布：所有坐标是**像素**（v0.1 不做逻辑坐标系缩放），左上角为原点。
+/// 继承公共 ABI 的不透明句柄 alg_canvas —— 于是自定义控件通过 C ABI 拿到它
+/// 就能画，而不需要认识任何后端类型。
 class Canvas {
 public:
     virtual ~Canvas() = default;
@@ -35,15 +38,21 @@ public:
     virtual void stroke_rect(const RectF& r, Color c, float width) = 0;
     /// 圆角描边（按钮焦点环 / 圆角边框用）
     virtual void stroke_round_rect(const RectF& r, float radius, Color c, float width) = 0;
-    /// 线性渐变填充（按钮渐变背景用）。begin/end 为端点色
+    /// 线性渐变填充（按钮渐变背景用）
     virtual void fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
                                           bool horizontal) = 0;
+    /// 椭圆填充（涟漪按钮的水波纹用；r 是外接矩形）
+    virtual void fill_ellipse(const RectF& r, Color c) = 0;
+
+    /// 裁剪栈：把后续绘制限制在圆角矩形内。必须成对调用
+    virtual void push_clip_round_rect(const RectF& r, float radius) = 0;
+    virtual void pop_clip() = 0;
 
     virtual SizeF measure_text(const TextRun& run, float max_width) = 0;
     virtual void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) = 0;
 };
 
-/// 绘制目标：窗口表面（交换链）或离屏表面（WIC 位图）
+/// 绘制目标：窗口表面（交换链）或离屏表面（位图）
 class Surface {
 public:
     virtual ~Surface() = default;
@@ -58,20 +67,13 @@ public:
     virtual bool  save_png(const std::string& path_utf8) = 0;
 };
 
-/// 平台（窗口/消息/输入）回调 —— core 的 Window 实现它，平台层不反向依赖 core
+/// 窗口事件回调：**单一入口**，事件负载由 core/event.h 定义
 struct WindowCallbacks {
     virtual ~WindowCallbacks() = default;
-    virtual void on_paint() = 0;
-    virtual void on_resize(int w, int h) = 0;
-    virtual void on_mouse_move(float x, float y, bool leaving) = 0;
-    virtual void on_mouse_down(float x, float y) = 0;
-    virtual void on_mouse_up(float x, float y) = 0;
-    /// 归一化按键（平台层负责把 VK_* / XK_* 映射过来）
-    virtual void on_key_down(Key key, bool shift) = 0;
-    virtual void on_close() = 0;
+    virtual void on_event(const Event& ev) = 0;
 };
 
-/// 平台后端：窗口生命周期 + 消息泵
+/// 平台后端：窗口生命周期 + 消息泵 + 帧调度
 class Platform {
 public:
     virtual ~Platform() = default;
@@ -89,9 +91,15 @@ public:
     virtual void  set_cursor(void* native, int cursor) = 0;
     virtual SizeF client_size(void* native) = 0;
 
+    /// 帧调度：delay_ms 后投递一个 Timer 事件（动画驱动）。0 表示下一帧尽快
+    virtual void  request_frame(void* native, float delay_ms) = 0;
+    virtual void  cancel_frame(void* native) = 0;
+
     virtual int   run() = 0;
     virtual void  quit() = 0;
     virtual uint32_t thread_id() const = 0;
+
+    virtual Capabilities capabilities() const = 0;
 };
 
 /// 渲染后端：设备与表面的生命周期
@@ -104,6 +112,8 @@ public:
     virtual Surface* create_window_surface(void* native_window, int w, int h) = 0;
     virtual Surface* create_offscreen_surface(int w, int h) = 0;
     virtual void     destroy_surface(Surface* s) = 0;
+
+    virtual Capabilities capabilities() const = 0;
 };
 
 // ---- 后端的工厂函数：core 只认识这两个签名，不认识任何平台头 ----------------

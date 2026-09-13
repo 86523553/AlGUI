@@ -15,6 +15,12 @@ import os
 import sys
 
 import paramiko
+# Windows 控制台默认 GBK：远端输出含 UTF-8 符号(✔) 会抛 UnicodeEncodeError，这里强制 UTF-8
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 HOST = os.environ.get("ALGUI_SSH_HOST", "")
 PORT = int(os.environ.get("ALGUI_SSH_PORT", "22"))

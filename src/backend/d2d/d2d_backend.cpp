@@ -116,23 +116,29 @@ public:
     void  stroke_round_rect(const RectF& r, float radius, Color c, float width) override;
     void  fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
                                    bool horizontal) override;
+    void  fill_ellipse(const RectF& r, Color c) override;
+    void  push_clip_round_rect(const RectF& r, float radius) override;
+    void  pop_clip() override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
 
 private:
-    bool create_target_from_swapchain();
-    bool create_target_offscreen();
-    bool create_encoding_bitmap();
+    bool create_target_texture();          ///< 窗口与离屏共用的渲染目标
+    bool create_encoding_bitmap();         ///< 仅离屏：PNG 编码与 CPU 回读用
+    bool map_staging(D3D11_MAPPED_SUBRESOURCE& mapped);   ///< GPU → CPU 回读
+    void unmap_staging();
     bool set_brush(Color c);
 
     D2DBackend&                  backend_;
     ComPtr<ID2D1DeviceContext>   ctx_;
     ComPtr<ID2D1Bitmap1>         target_;
-    ComPtr<IDXGISwapChain1>      swap_;
-    ComPtr<ID3D11Texture2D>      texture_;    // 离屏：作为渲染目标的 D3D 纹理
-    ComPtr<IWICBitmap>           wic_;        // 离屏：回读目标与 PNG 编码源
+    ComPtr<ID3D11Texture2D>      texture_;    ///< 渲染目标纹理（窗口/离屏都是它）
+    ComPtr<ID3D11Texture2D>      staging_;    ///< 回读用暂存纹理（复用）
+    ComPtr<IWICBitmap>           wic_;        ///< 仅离屏：PNG 编码源
     ComPtr<ID2D1SolidColorBrush> brush_;
-    void*                        native_ = nullptr;
+    /// 裁剪栈：图层遮罩用的几何要活到 PopLayer，所以自己存一份
+    std::vector<ComPtr<ID2D1RoundedRectangleGeometry>> clip_stack_;
+    void*                        window_ = nullptr;    ///< 窗口表面的 HWND（离屏为 null）
     bool                         offscreen_ = false;
     bool                         target_ok_ = false;   // 目标位图是否可用于绘制
     HRESULT                      last_hr_ = S_OK;      // 最近一次 BeginDraw/EndDraw 的结果
@@ -150,8 +156,10 @@ public:
     Surface* create_window_surface(void* native_window, int w, int h) override;
     Surface* create_offscreen_surface(int w, int h) override;
     void     destroy_surface(Surface* s) override;
+    Capabilities capabilities() const override;
 
     ID2D1Device*        device() const noexcept { return d2d_device_.Get(); }
+    ID2D1Factory1*      factory() const noexcept { return d2d_factory_.Get(); }
     ID3D11Device*       d3d_device() const noexcept { return d3d_device_.Get(); }
     ID3D11DeviceContext* d3d_context() const noexcept { return d3d_context_.Get(); }
     IDXGIFactory2*      dxgi_factory() const noexcept { return dxgi_factory_.Get(); }
@@ -260,6 +268,12 @@ void D2DBackend::destroy_surface(Surface* s) {
     delete s;
 }
 
+Capabilities D2DBackend::capabilities() const {
+    // D2D1.1 + DirectWrite：GPU 加速、能合成彩色字体（COLR/CPAL）
+    return Capabilities{"direct2d-1.1 + directwrite", /*gpu*/ true, /*color_emoji*/ true,
+                        /*frame_scheduling*/ false, /*dpi_awareness*/ true};
+}
+
 IDWriteTextFormat* D2DBackend::text_format(const TextStyle& style) {
     uint64_t key = hash_bytes(style.font_family_utf8);
     key = hash_mix(key, static_cast<uint64_t>(style.size * 4.0f));
@@ -319,57 +333,31 @@ IDWriteTextLayout* D2DBackend::text_layout(const TextRun& run, float max_width) 
 //  D2DSurface
 // ===========================================================================
 D2DSurface::D2DSurface(D2DBackend& backend, void* native_window, int w, int h)
-    : backend_(backend), native_(native_window), offscreen_(native_window == nullptr),
+    : backend_(backend), window_(native_window), offscreen_(native_window == nullptr),
       width_(w > 0 ? w : 1), height_(h > 0 ? h : 1) {
     backend_.device()->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &ctx_);
-
-    if (!offscreen_) {
-        HWND hwnd = static_cast<HWND>(native_);
-        DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width = static_cast<UINT>(width_);
-        desc.Height = static_cast<UINT>(height_);
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        desc.BufferCount = 2;
-        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-        if (SUCCEEDED(backend_.dxgi_factory()->CreateSwapChainForHwnd(
-                backend_.d3d_device(), hwnd, &desc, nullptr, nullptr, &swap_))) {
-            backend_.dxgi_factory()->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
-            create_target_from_swapchain();
-        }
-    } else {
-        create_target_offscreen();
-    }
+    // 窗口与离屏走**同一条**渲染目标路径（D3D11 纹理 + DXGI 表面）。
+    // 参考 ExDUIR：它也不用 DXGI 交换链，而是渲染到自己的画布再呈现；
+    // 交换链那套（flip model + Present1 + ResizeBuffers）在这里不值得引入风险。
+    create_target_texture();
+    if (offscreen_) create_encoding_bitmap();   // 离屏额外需要 WIC 位图做 PNG 编码
 }
 
 D2DSurface::~D2DSurface() {
     if (ctx_ != nullptr) ctx_->SetTarget(nullptr);
+    clip_stack_.clear();
     target_.Reset();
+    staging_.Reset();
+    texture_.Reset();
     brush_.Reset();
     wic_.Reset();
-    swap_.Reset();
     ctx_.Reset();
 }
 
-bool D2DSurface::create_target_from_swapchain() {
-    if (swap_ == nullptr || ctx_ == nullptr) return false;
-    ComPtr<IDXGISurface> surface;
-    if (FAILED(swap_->GetBuffer(0, IID_PPV_ARGS(&surface)))) { target_ok_ = false; return false; }
-
-    const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
-        D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f);
-    const HRESULT hr = ctx_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target_);
-    target_ok_ = SUCCEEDED(hr);
-    return target_ok_;
-}
-
-/// 离屏渲染目标：用 D3D11 纹理 + DXGI 表面（与窗口交换链同一条路径，行为可预期）。
+/// 渲染目标：D3D11 纹理 + DXGI 表面（窗口与离屏同一条路径，行为可预期）。
 /// 踩过的坑：用 CreateBitmapFromWicBitmap 得到的位图当 TARGET 时，D2D 的写入
-/// 不会回落到 WIC 位图（EndDraw 返回 S_OK，但读回来是空的），所以离屏不用 WIC 当目标。
-bool D2DSurface::create_target_offscreen() {
+/// 不会回落到 WIC 位图（EndDraw 返回 S_OK，但读回来是空的），所以不用 WIC 当目标。
+bool D2DSurface::create_target_texture() {
     if (ctx_ == nullptr || backend_.d3d_device() == nullptr) return false;
 
     D3D11_TEXTURE2D_DESC desc{};
@@ -394,7 +382,32 @@ bool D2DSurface::create_target_offscreen() {
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
     const HRESULT hr = ctx_->CreateBitmapFromDxgiSurface(surface.Get(), &props, &target_);
     target_ok_ = SUCCEEDED(hr);
-    return target_ok_ && create_encoding_bitmap();
+    staging_.Reset();                       // 尺寸变了，暂存纹理要重做
+    return target_ok_;
+}
+
+/// GPU → CPU 回读：CopyResource 到暂存纹理再 Map（窗口呈现与 PNG 导出共用）
+bool D2DSurface::map_staging(D3D11_MAPPED_SUBRESOURCE& mapped) {
+    ID3D11Device* device = backend_.d3d_device();
+    ID3D11DeviceContext* context = backend_.d3d_context();
+    if (device == nullptr || context == nullptr || texture_ == nullptr) return false;
+
+    if (staging_ == nullptr) {
+        D3D11_TEXTURE2D_DESC desc{};
+        texture_->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.MiscFlags = 0;
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging_))) return false;
+    }
+    context->CopyResource(staging_.Get(), texture_.Get());
+    return SUCCEEDED(context->Map(staging_.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+}
+
+void D2DSurface::unmap_staging() {
+    ID3D11DeviceContext* context = backend_.d3d_context();
+    if (staging_ != nullptr && context != nullptr) context->Unmap(staging_.Get(), 0);
 }
 
 /// PNG 编码与 CPU 回读用的 WIC 位图（不是渲染目标）
@@ -413,18 +426,12 @@ bool D2DSurface::resize(int w, int h) {
     width_ = w;
     height_ = h;
     if (ctx_ != nullptr) ctx_->SetTarget(nullptr);
-    target_.Reset();                 // 必须先释放对后备缓冲的引用才能 ResizeBuffers
+    target_.Reset();                 // 必须先释放对旧纹理的引用才能重建
+    texture_.Reset();
+    staging_.Reset();
 
-    if (offscreen_) {
-        texture_.Reset();
-        return create_target_offscreen();
-    }
-    if (swap_ == nullptr) return false;
-    if (FAILED(swap_->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h),
-                                    DXGI_FORMAT_UNKNOWN, 0))) {
-        return false;
-    }
-    return create_target_from_swapchain();
+    if (!create_target_texture()) return false;
+    return offscreen_ ? create_encoding_bitmap() : true;
 }
 
 void D2DSurface::begin() {
@@ -455,38 +462,41 @@ void D2DSurface::end() {
     }
 }
 
+/// 呈现：把渲染结果位块传送到窗口 DC。
+/// 与 ExDUIR 同思路（它也是"渲染到自己的画布 → BitBlt 到窗口 HDC"，
+/// Wnd_ex.cpp:1753-1791），只是这里用 SetDIBitsToDevice 代替 GDI 互操作取 DC。
+/// 好处：不需要 DXGI 交换链，隐藏窗口也能渲染，也没有 ResizeBuffers/设备丢失那套坑。
 void D2DSurface::present() {
-    if (swap_ == nullptr) return;
-    DXGI_PRESENT_PARAMETERS params{};
-    swap_->Present1(1, 0, &params);               // vsync 同步
+    if (offscreen_ || window_ == nullptr || texture_ == nullptr) return;
+
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (!map_staging(mapped)) return;
+
+    HDC hdc = ::GetDC(static_cast<HWND>(window_));
+    if (hdc != nullptr) {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = width_;
+        bmi.bmiHeader.biHeight = -height_;          // 负数 = 自上而下，与 D2D 一致
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        ::SetDIBitsToDevice(hdc, 0, 0, static_cast<UINT>(width_), static_cast<UINT>(height_),
+                            0, 0, 0, static_cast<UINT>(height_), mapped.pData, &bmi,
+                            DIB_RGB_COLORS);
+        ::ReleaseDC(static_cast<HWND>(window_), hdc);
+    }
+    unmap_staging();
 }
 
 bool D2DSurface::save_png(const std::string& path_utf8) {
     if (wic_ == nullptr || backend_.wic() == nullptr) return false;
     if (FAILED(last_hr_)) return false;      // 这一帧本来就没画成功，不要导出误导性的图
 
-    // --- GPU → CPU 回读：staging 纹理 CopyResource + Map，写入 WIC 位图 ---
-    if (texture_ == nullptr || backend_.d3d_device() == nullptr || backend_.d3d_context() == nullptr) {
-        return false;
-    }
-    D3D11_TEXTURE2D_DESC desc{};
-    texture_->GetDesc(&desc);
-    desc.Usage = D3D11_USAGE_STAGING;
-    desc.BindFlags = 0;
-    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    desc.MiscFlags = 0;
-
-    ComPtr<ID3D11Texture2D> staging;
-    if (FAILED(backend_.d3d_device()->CreateTexture2D(&desc, nullptr, &staging))) return false;
-
-    ID3D11DeviceContext* d3d = backend_.d3d_context();
-    d3d->CopyResource(staging.Get(), texture_.Get());
-
+    // --- GPU → CPU 回读 → 写入 WIC 位图（与窗口呈现共用同一套回读） ---
     D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (FAILED(d3d->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    if (!map_staging(mapped)) return false;
 
-    // 写入 WIC 位图：IWICBitmap 没有 WritePixels（那是 frame encoder 的），
-    // 正确做法是取写锁后按行拷贝（锁缓冲的 stride 由 GetStride 给出）
     const UINT row_bytes = static_cast<UINT>(width_) * 4u;
     bool copied = false;
     {
@@ -507,7 +517,7 @@ bool D2DSurface::save_png(const std::string& path_utf8) {
             }
         }
     }
-    d3d->Unmap(staging.Get(), 0);
+    unmap_staging();
     if (!copied) return false;
 
     const std::wstring path = widen_utf8(path_utf8);
@@ -595,6 +605,34 @@ void D2DSurface::fill_round_rect_gradient(const RectF& r, float radius, Color be
 
     const float rad = radius > 0.0f ? radius : 0.0f;
     ctx_->FillRoundedRectangle(D2D1::RoundedRect(to_d2d(r), rad, rad), gradient.Get());
+}
+
+void D2DSurface::fill_ellipse(const RectF& r, Color c) {
+    if (ctx_ == nullptr || !set_brush(c)) return;
+    const D2D1_ELLIPSE ellipse = D2D1::Ellipse(
+        D2D1::Point2F(r.x + r.w * 0.5f, r.y + r.h * 0.5f), r.w * 0.5f, r.h * 0.5f);
+    ctx_->FillEllipse(ellipse, brush_.Get());
+}
+
+/// 圆角裁剪：用圆形几何做图层遮罩（D2D 的 PushAxisAlignedClip 只能裁矩形）
+void D2DSurface::push_clip_round_rect(const RectF& r, float radius) {
+    if (ctx_ == nullptr || backend_.factory() == nullptr) return;
+    const float rad = radius > 0.0f ? radius : 0.0f;
+    ComPtr<ID2D1RoundedRectangleGeometry> geometry;
+    if (FAILED(backend_.factory()->CreateRoundedRectangleGeometry(
+            D2D1::RoundedRect(to_d2d(r), rad, rad), &geometry))) {
+        return;
+    }
+    const D2D1_LAYER_PARAMETERS1 params = D2D1::LayerParameters1(
+        D2D1::InfiniteRect(), geometry.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    ctx_->PushLayer(params, nullptr);
+    clip_stack_.push_back(std::move(geometry));
+}
+
+void D2DSurface::pop_clip() {
+    if (ctx_ == nullptr || clip_stack_.empty()) return;
+    ctx_->PopLayer();
+    clip_stack_.pop_back();
 }
 
 SizeF D2DSurface::measure_text(const TextRun& run, float max_width) {
