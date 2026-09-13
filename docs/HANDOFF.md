@@ -1,0 +1,311 @@
+# AlGUI 会话交接（HANDOFF）
+
+> 给下一个会话的我自己：这份文档是**上下文压缩替代品**。先读它，再动代码。
+> 项目根：`F:\dui\AlGUI`（git 仓库）。工作树在写这份文档时是**干净的**，
+> 最后一个提交 `edea7b5`，Windows 与 Linux 两边都验证过（见 §2）。
+
+---
+
+## 0. 用户是谁、想要什么
+
+* 在 `F:\dui` 里分析了两份现成库：`ExDUIR-master`（Ex_* 那套，Windows DUI）与 `XCGUI`。
+* 目标：**吸收两库优点，做一套新的跨平台 GUI 库**（内核 C++20 + 对外纯 C ABI），
+  后端先做 Windows，再做 Linux 验证抽象是否成立。
+* 明确表达过的取向（都要守住）：
+
+| 用户原话（要点） | 落实方式 |
+|---|---|
+| "ui 层跨平台后端抽象（目前仅考虑 win 就可以）；画文本对 win32 别忘了外层 UTF-8，调 D2D 时转 UTF-16" | ABI 只收发 UTF-8；UTF-16 只在 `src/backend/` 里按需转换并缓存 |
+| "内核可以像 exdui 那种接口方式…都可以作为拓展存在而非修改内核" | 控件类注册表（`alg_widget_class_register` + proc + 每实例私有数据），扩展控件放 `extras/`，零内核依赖 |
+| "句柄表像 exduir 那种比指针要好很多" | `Handle = index(24)+tag(8)+generation(32)`，失效/类型错用确定性拒绝 |
+| "现代 cpp 也不是完全建议继承或者虚函数吧，rust zig 都去掉了这个特性" | **ABI 边界不出现继承/虚表**：内部类型不继承公共句柄类型，一律 `reinterpret_cast` + 句柄表校验 |
+| "ripple 比原版卡而且效果看起来一般"／"ripple 不应该是按钮内置，应该可以作为样式或者 web ui 那种 css 存在" | 效果移出内核；涟漪改成 demo 里的扩展控件；**涟漪的时长/颜色已由 CSS 驱动** |
+| "最好能完全兼容原版 exdui 的代码只需简单改下 api 名称…不过也不一定" | 不做源码级兼容（会重新引入索引属性/裸句柄/wParam），改为命名对齐 + README 映射表 |
+| 想要 **JSON 声明式 UI + CSS 式样式**，不要二进制资源包 | 已实现（第七章） |
+| "直接引用这个 krnln"（易语言生态的 JSON 库） | 已 vendor，并把三处 MSVC-only 问题修好**写回上游** `D:\CODE\krnln` |
+| "继续增加控件，例如编辑框，可以 xcgui 那种自己实现也可以参考 exduir" | 见 §7：下一步就是它，但先要补字符输入通路 |
+
+---
+
+## 1. 架构（不可谈判的五条规则）
+
+1. **公共头只允许 C**：`include/algui/algui.h` 里不出现 `windows.h`/`d2d1.h`/`std::`；
+   句柄是不透明结构体指针。构建时用 **C 编译器**编 `tests/abi_c/test_c_header.c` 自动 enforcement。
+2. **文本外层 UTF-8，边界才转 UTF-16**：`TextStore` 存 UTF-8 + 转换缓存（带 revision）。
+   Linux 后端连转换都不需要（Pango 直接吃 UTF-8）。
+3. **没有全局单例**：引擎是实例（`alg_engine*`），字体/句柄表/设备/缓存全挂在实例上。
+   句柄表是进程级资源注册表（文档里说明了这个区别）。
+4. **类型化访问器，不用索引/偏移**：`alg_widget_set_text` 这类真函数，没有 `Ex_ObjSetLong(idx)`、
+   没有 `offsetof` 传参。
+5. **后端只在 `src/backend/` 里**：`backend.h` 是纯虚接口（Canvas/Surface/Platform/RenderBackend），
+   零平台类型；换后端 = 新增一个目录，公共 ABI 一行不改。
+
+分层：
+
+```
+include/algui/algui.h          唯一对外头（纯 C）
+  ├─ src/abi/algui_abi.cpp     句柄校验 · UTF-8→内核 · 异常兜底（异常绝不穿过 C 边界）
+  ├─ src/core/                 Engine(实例) · Window · Widget · TextStore · ImageResource · StyleValues
+  ├─ src/widgets/              container / label / button
+  ├─ src/decl/                 【可选层】CSS 式样式表 + JSON 文档 + 素材表
+  ├─ extras/algui_extras.cpp   【扩展控件】图标按钮 · 状态图片按钮（只用公共 ABI）
+  └─ src/backend/              d2d+win32 | x11_cairo
+third_party/krnln/             vendored JSON（与上游逐字节相同，见 §5）
+```
+
+`ALGUI_BUILD_DECL=OFF` 可以整块关掉声明式层（已实测：`src/decl/*` 一个都不编、两个声明式测试目标消失、
+demo 自检照常通过）。
+
+---
+
+## 2. 当前状态：已完成 + 已验证
+
+**Windows（MSVC 14.51 / VS18 Insiders，NMake 生成器，`build.cmd Release`）**
+
+```
+algui_json_smoke      exit 0   23 项断言
+algui_decl_test       exit 0   44 项断言
+algui_document_test   exit 0   21 项断言
+algui_demo --selftest         exit 0
+algui_demo --window-selftest  exit 0   16/16 像素采样通过，脏区重绘 ~0.3 ms/帧
+```
+
+**Linux（用户服务器，Ubuntu 20.04 / GCC 9）**：由 `tools/dev/linux_build.sh` 一键跑完
+
+```
+algui_json_smoke / algui_decl_test / algui_document_test   全过（同一份代码，GCC 门槛）
+无头自检 → algui_selftest.png；png_probe 8 项像素断言全过（与 Windows 颜色一致到 1/255）
+Xvfb 真实窗口：背景色 444,444 命中 + 5 个素材色命中 → X11_WINDOW_PAINTED_OK
+末行 LINUX_BUILD_DONE
+```
+
+**提交序列（本轮会话）**
+
+```
+edea7b5 README：图像样式值 + 素材表 + demo 第五排（JSON+CSS）
+ad954bb 样式属性支持图像 + 素材表；demo 出现整排 JSON+CSS 生成的控件
+2faec0e 声明式层改为真正的可选层（ALGUI_BUILD_DECL）
+bd59af1 README：补第七章（声明式层）+ 验证表 + roadmap
+150b84d 声明式层接线：JSON 文档 → 控件树 → 样式（一次算完再写，幂等）
+812193c CSS 式样式表：解析器 + 层叠求值（44 项断言）
+cc913a1 krnln::json 跨平台修复（对象容器 + type() 改名）
+59d350a vendor 补丁：GCC 9 不支持浮点 from_chars
+950c829 内核加"命名样式属性"
+92d9cbf 图像层 + 首批扩展控件
+```
+
+---
+
+## 3. 内核里那些"必须知道"的设计决定
+
+### 3.1 命名样式属性（`src/core/style_values.*`）
+
+控件持有一袋命名值（数/色/串/**图像句柄**，色可带状态维度），绘制时按名字读。
+这是声明式层唯一动到内核的地方，也是绕不过去的一步：**两库的共同结构性缺陷是
+"想让属性随状态变化，必须改那个控件的绘制代码"**（ExDUIR 用 obj_s 固定字段 + 偏移直写；
+XCGUI 是 80 个硬编码 setter）。
+
+三条语义（都写进了 `algui.h` 注释）：
+
+1. **内核不做层叠**：查找顺序固定「状态精确项 > 任意状态项 > fallback」。
+   想"所有状态同值"用 `alg_widget_set_style_color_all`（会清掉该属性的状态项）。
+   内置按钮的默认主题会预填 6 个状态，所以"只写任意状态"会被状态项盖住 —— 这是确定行为。
+2. **值没变就不动 revision、不重绘**：差异判断在内核，调用方不必记着 `InvalidateRect`。
+3. `alg_widget_style_has` 是**精确**判断（某状态有没有被显式设过），不做 ANY 回退。
+   判据：只设过任意状态时，`has(name, HOVER)` 必须返回 0。
+
+图像值存**句柄不存指针**：图像销毁后取回来是 `nullptr`（句柄表校验），不会野指针。
+
+### 3.2 声明式层（`src/decl/`）
+
+* 选择器：类型 / `.class` / `#id` / `:root` / `:normal :hover :pressed(:active) :checked :disabled :focus`；
+  逗号列表；`*` 通配。**不支持**后代/子代组合器、多伪类、`@media`、`!important`、简写展开 —— 且都会报出来。
+* 特异性：id 100 / class 10 / 伪类 10 / 类型 1；同分看出现顺序。
+* 变量：`--x: v` 任意位置定义，`var(--x[, fallback])`，支持先用后定义；缺失/循环报错。
+* **伪类不参与匹配，只决定写进哪个状态槽** —— 控件本来就按状态查调色板，
+  所以不需要在状态变化时重跑层叠（这是状态调色板设计的红利）。
+* **先算完再写（computed）**：`apply_style` 先把每个属性在「基态 + 6 状态」下的最终值算出来，
+  再与现状比差异、只写需要改的；要改时先 `alg_widget_reset_style` 再写（否则旧主题值会残留）。
+  **原样重套 = 0 次写入**（幂等），换肤 = `Document::reapply_styles(新表)`，不重建控件。
+* 内联 `style` **参与计算**（胜过任何选择器、对所有状态都赢），不是"之后再写一遍"。
+* 素材：`"assets": {"gear": "assets/icon_gear.png"}` + CSS `background-image: "@gear"`；
+  按路径缓存（两名字指一文件只解一次），缺失**报错并列出已登记名字**。
+* 未知属性名 → **警告**（内核接受任意名字，自定义属性就是这么用的；但拼错要能被发现）。
+
+### 3.3 其他
+
+* 绘制：脏区由系统更新区驱动（Win32 `rcPaint` / X11 合并 `Expose`），子树剔除，
+  `present_region()` 只传脏区；实测 ~0.3 ms/帧。
+* 帧调度：`alg_widget_request_frame(ms)` / `cancel_frame`，Win32 `SetTimer`、X11 `select` 超时，
+  语义"一次一帧"，实测 `dt` 用 `steady_clock`。
+* 扩展控件用**魔数**校验 user_data（把内置按钮句柄传给图标按钮 setter 会被静默拒绝，不写坏内存）。
+* `ALG_WE_INIT` 是必须的：`user_data` 是零初始化原始内存，C++ NSDMI 不会执行。
+
+---
+
+## 4. 真 bug 日志（这一轮会话踩到的，都值得记）
+
+1. **`alg_widget_state()` 函数名撞 `alg_widget_state` 类型名**
+   → C++ 里函数声明遮住类型名，`algui.hpp` 所有形参声明 C2061。已改名 `alg_widget_get_state`。
+   **规矩：C ABI 头里类型名与函数名不得重名。**（krnln 的 `const type type()` 是同一类问题，见 §5）
+2. **精灵图模式下的"缺图回退"把取格索引也改了**
+   → 状态一变成悬停反而画回第 1 格。**窗口像素断言抓到**（期望 #507CC6 实得 #3E66A8）。
+   教训：只断言函数返回值查不出这类问题，必须断言像素。
+3. **"看起来像渲染 bug"的路径问题**：那次手动从 `/root` 启动 demo（不是脚本里的 `cd $BUILD_DIR`），
+   三个素材全部没找到 → X11 窗口里九宫格/五态图全是 0 命中，而图标按钮正常。
+   现象最像"cairo 在 xlib 窗口上画不了图像"，真实原因是素材没加载。
+   → 现在素材查找顺序：cwd → `../` → `../../` → 编译期编进去的工程根目录；自检里素材缺失直接判失败。
+4. **重套样式不幂等**（期望 0 处变化，实得 7 → 4）
+   * 7 的根因：基态写 `color_all` 会清掉状态项，逐状态再写回来 → 每一轮都在改。
+   * 4 的根因：内联样式做成"样式表之后再写一遍" → 先写表值再写回内联值。
+   * 修法：先算完再写 + 内联参与计算。
+5. **`has()` 带了 ANY 回退** → 差异比对永远认为"已设置"，变化数 = 属性总数。已改精确语义。
+6. **JSON 字符串里写裸换行** → 解析器（正确地）报 `Unescaped control character`；
+   JSON 里的 CSS 必须放一行（或用 `\n`）。
+7. **涟漪绘制自己 user_data 里的 label，JSON 的 `text` 被静默忽略** —— 看窗口截图才发现的。
+   现在优先用控件文本，私有 label 只当缺省。
+8. 早期（上一轮会话，勿重犯）：窗口呈现 `RowPitch` vs DIB 紧密排列 → 满屏横向条纹；
+   `CreateBitmapFromWicBitmap` 当渲染目标静默不写回；`ID2D1DeviceContext::SetTarget` 返回 void。
+
+### 过程教训（工具/环境）
+
+* **不要用 PowerShell 重定向改源码**（会把 UTF-8 写成 GBK、丢掉换行）。用 edit/write 工具；
+  非要用脚本，用 `[System.IO.File]::ReadAllText/WriteAllText` + `UTF8Encoding($false)`。
+* `git commit -m "…"` 里带引号/箭头会被 PowerShell 拆坏 → **一律 `git commit -F <UTF-8 文件>`**。
+* 测试程序开头 `setvbuf(stdout, nullptr, _IONBF, 0)` + 顶层 catch：管道里 stdout 全缓冲，
+  一崩就什么都看不到（冒烟测试第一版就吃了这个）。
+* DSH 沙箱：写系统 Temp 会被拒（Python `TemporaryDirectory` 失败）→ 临时目录放工作区内；
+  不要用 `sandbox_permissions` 做未验证的投机升级。
+* 编辑工具会**去掉文件 BOM**（vendor 文件因此产生过一个多余 diff hunk）→ 改 vendor 文件后核对 `git diff`。
+
+---
+
+## 5. vendor 的 krnln::json（已改上游）
+
+`third_party/krnln/include/krnln/{json.hpp,unlnum.hpp}` 与 `D:\CODE\krnln\...` **逐字节相同**。
+三处修复（用户授权改 krnln 本体，已写回上游）：
+
+1. **递归值模型**：`variant<…, unordered_map<string,json>>` 在类定义内用不完整类型 →
+   libstdc++ 急切实例化 `pair` 报错；换 `vector<pair<>>` 又轮到 MSVC 报错。
+   最终把容器放 `unique_ptr<container>` 后面 + 方法体后置 + **显式深拷贝**。
+   顺带好处：dump 键序 = 插入序；空 `{}` 不分配堆。
+2. **`const type type()` 撞 `enum class type`** → GCC 报 "changes meaning of 'type'"；改名 `kind()`。
+3. **浮点 `std::to_chars/from_chars`**：C++17 有但实现很晚（libstdc++ 要 GCC 11）。
+   现在统一走 `snprintf("%.17g")` + locale 无关的 `istringstream`。
+   **故意不猜宏**：`__GLIBCXX__` 是**发布日期**不是特性版本（Ubuntu 的 GCC 9.5 日期 2022 比
+   GCC 11 的门槛 20210427 还晚），按它判断会得出错误结论 —— 我第一版补丁就是这么翻车的。
+
+适配层规矩：缺键会抛异常 → 必须 `is_object()/contains()/exists()` 先探再取；
+解析错误在边界捕获成诊断；对象是插入序键值对序列。
+
+---
+
+## 6. 两库研究结论（省得下一个会话重读源码）
+
+**ExDUIR（绘制/样式）**
+* 双层后备画布（背景层 + display 层）+ 每组件私有画布，逐组件 alpha 合成；最终一次 BitBlt/UpdateLayeredWindow。
+* 脏区只到**组件粒度**：组件拿到的 `ps.rcPaint` 恒为自身全矩形 → 任何微小变化都是整控件重画。
+* canvas 全走 D2D；GDI 只有 `ID2D1GdiInteropRenderTarget::GetDC` 一条借用通道。裁剪是全局状态不是栈。
+* 图像：`HEXIMAGE` 包 IWIC，控件自持自销、**无引用计数**；每帧 `CreateBitmapFromWicBitmap` 现转；
+  九宫格=最多 9 次拼接；图片记在 extra long 槽（**出现过指针存进槽后立刻 delete、销毁时再 delete 的双删**）。
+* 效果：**没有效果链**；只有 `OBJECT_STYLE_EX_BLUR/COMPOSITED` 两个样式位，模糊在底色阶段就地后处理。
+* 主题：`.ext` 包（PNG + INI，按类名 + 属性原子），**创建时快照**一次，**换肤要重建控件**；
+  无选择器/无层叠/无优先级；颜色按结构体偏移直写，默认色与主题色同址、无法回滚。
+* 值得学：BeginPaint 一次交付上下文；显式绘制阶段枚举（BKG/CUSTOMDRAW/BORDER）。
+
+**XCGUI（声明式层）**
+* `.res` 与 `.css` **都不是二进制/真 CSS，都是 XML 文本**；"伪 CSS"只是**一次性把属性翻译成 setter 调用**。
+* 选择器只有 `type="all|class|id"` 三档 + `name` 值相等；**无特异性**，内联被样式无条件覆盖。
+* 状态靠**属性名爆炸**（`image_leave/stay/down/check/disable`）—— 连"hover 同时改底色+文字色+边框"都表达不了。
+* 禁用色等**硬编码在 C++ 里**，样式表改不了 → 任何属性想随状态变化都必须改控件代码。
+* 资源：名字线性扫描、**查找时就解码**（同图被 N 个控件引用解 N 次）、缺失返回 NULL 静默跳过；
+  `id=0` 与 `ID_NO` 撞车；`FindString` 是空实现、`color` 资源无人读、样式宏引用了不存在的符号。
+* 加载：先建全部对象、样式是后置第二遍（`XC_LoadXML_Window` 之后单独 `XC_LoadXML_Style`）。
+* 无 measure/arrange、无盒模型、无 anchor；唯一弹性布局是命令式组装的 pane 百分比树。
+* 值得保留：`@资源名` 间接引用；样式与布局分文件；按控件类型分派。
+
+---
+
+## 7. 下一步（按优先级）
+
+### 7.1 编辑框（用户明确点名的下一个控件）
+
+**先补字符输入通路** —— 这是当前的真实缺口，我查过三处：
+
+| 位置 | 现状 |
+|---|---|
+| `src/core/event.h` | 窗口级已有 `EventKind::TextInput`（`text_utf8`），设计时留了位 |
+| `include/algui/algui.h` | **没有** `ALG_WE_TEXT_INPUT`（控件级收不到字符） |
+| `src/backend/win32/win32_platform.cpp` | **没有** `WM_CHAR` 分支 |
+| `src/backend/x11_cairo/linux_backend.cpp` | **没有** `XLookupString`/XIC |
+
+步骤：
+1. `ALG_WE_TEXT_INPUT` + `alg_widget_event_info` 追加 `text_utf8` 字段（在结构体末尾加，注明 ABI 变化）；
+   核心里 `WidgetEventKind::TextInput` → 投给焦点控件。
+2. Win32：`WM_CHAR`（UTF-16）→ UTF-8 → 窗口事件 → 焦点控件；X11：`XLookupString` → UTF-8
+   （CJK 需要 IME/XIC，先**明确记为限制**，不假装支持）。
+3. 用最小回显控件验证"字符真的进来了"（把 text 设成收到的字符），再上编辑框本体。
+4. `algui.edit_box`（`extras/`，纯公共 ABI，内核不再动）：
+   值就用控件自己的 `TextStore`（`alg_widget_get_text` 拿到真实值，JSON 的 `text` 天然可用）；
+   光标按**字符簇**移动（不做 XCGUI 那种"一个 `wchar_t` 一个 item"，那是 emoji 被劈半的根因）；
+   退格/删除/左右/Home/End、最大长度、只读、密码掩码（掩码只在绘制时做）、占位文字、
+   闪烁光标（用 `request_frame`，不自己开定时器）；样式属性照旧可被 CSS 改。
+
+### 7.2 其他
+
+* **文档热重载**：机制只差"监视文件 mtime + `Document::reapply_styles`"。
+* **主题 = 变量表**：加一个 `load_variables()` 入口 + 示例（机制已就绪）。
+* **继续补控件**（都做扩展，不改内核）：CheckButton / RadioButton / Switch / NavButton / ListButton /
+  多帧动画按钮 / Tooltip。
+* **v0.6**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
+* 持续项：设备丢失恢复、UIA、多显示器 DPI、IME 候选窗定位、剪贴板与拖放、GDI 互操作呈现。
+
+---
+
+## 8. 环境与命令（照抄即可）
+
+```powershell
+# Windows 构建（NMake + vswhere 动态定位 VS，build.cmd 必须保持 ASCII + CRLF）
+cd F:\dui\AlGUI; cmd /c build.cmd Release
+
+# 四个测试 + 两个 demo 自检
+.\build\Release\algui_json_smoke.exe
+.\build\Release\algui_decl_test.exe
+.\build\Release\algui_document_test.exe
+.\build\Release\algui_demo.exe --selftest
+.\build\Release\algui_demo.exe --window-selftest      # 16 采样 + 导出 algui_window_capture.bmp
+python tools\dev\png_probe.py algui_selftest.png 九宫格角:330,210=DC4646 --tolerance 16
+python tools\dev\make_assets.py                       # 重新生成 assets/*.png（纯 stdlib）
+```
+
+Linux 验证（服务器，用户提供）：
+
+```powershell
+# 凭据走环境变量，不落盘：ALGUI_SSH_HOST / ALGUI_SSH_PORT / ALGUI_SSH_USER / ALGUI_SSH_PW
+# 地址 61.164.252.245:12552，root；密码由用户提供（可用 setx ALGUI_SSH_PW 持久化）
+cd F:\dui\AlGUI
+git archive --format=tar.gz -o F:\dui\_remote\algui_src.tar.gz --prefix=AlGUI/ HEAD
+python tools\dev\remote.py put F:\dui\_remote\algui_src.tar.gz /root/algui_src.tar.gz
+python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && tar xzf /root/algui_src.tar.gz -C /root/algui && bash /root/algui/AlGUI/tools/dev/linux_build.sh /root/algui/AlGUI 2>&1 | grep -v 'time stamp' | tail -35"
+```
+
+服务器上：cmake 3.16、cairo 1.16、pangocairo 1.44.7、x11 1.6.9、xvfb、CJK/emoji 字体都在；
+`proxy-service`（Go 代理池，内网 8081 / 公网 12555）**与本项目无关，别碰**。
+
+产物：`build/Release/algui.lib`、`algui_demo.exe`、`algui_*_test.exe`、`algui_selftest.png`、
+`algui_window_capture.bmp`。素材是 `tools/dev/make_assets.py` 的产物且**已入库**（别人 clone 就能跑自检）。
+
+---
+
+## 9. 文档索引
+
+| 想了解什么 | 看哪 |
+|---|---|
+| 五条不可谈判的规则、分层图 | `README.md` §一 / §二 |
+| 与两库的逐项对照（含"哪一条是刻意反着做的"） | §三、§六 |
+| 图像层分层（解码在后端、九宫格在 ABI 层） | §七 前的章节与 §九 |
+| **声明式层**：为什么加命名样式属性、伪类槽、先算完再写、诊断表、样例 | §七（整章） |
+| ABI 设计规则（句柄表/不继承/宏与事件归一/扩展控件/命名不撞车） | §八 |
+| 验证矩阵（四个测试各断言什么） | §九 |
+| vendor 出处、授权、三处跨平台修复 | `third_party/krnln/README.md` |
+| 本轮会话的来龙去脉 | 本文档 |
