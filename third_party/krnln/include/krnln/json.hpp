@@ -23,42 +23,32 @@
 namespace krnln {
 
     // ===================== AlGUI vendor 补丁（见 third_party/krnln/README.md）==========
-    // 原因：libstdc++ 9（Ubuntu 20.04 自带）**只有整数版** std::to_chars / std::from_chars，
-    // 浮点重载要到 GCC 11 才有（libstdc++ 日期宏 20210427）。原来在 Serializer 与
-    // as_double() 里直接用浮点重载，导致整个 json.hpp 在 GCC 9 上编不过。
-    // 这里只包一层薄封装：能用的平台照旧走 std::to_chars/from_chars，
-    // 否则退回等价的 snprintf / locale 无关的 istringstream。
-    // 行为约束：文本必须能往返（%.17g 即 max_digits10），解析必须与 locale 无关。
-#if defined(_MSC_VER) || (defined(__GLIBCXX__) && __GLIBCXX__ >= 20210427) || \
-    (defined(_LIBCPP_VERSION) && _LIBCPP_VERSION >= 14000)
-#  define KRLN_HAS_FLOAT_CHARS 1
-#else
-#  define KRLN_HAS_FLOAT_CHARS 0
-#endif
-
+    // 原因：浮点版 std::to_chars / std::from_chars 是 C++17 才有的，但**实现很晚**：
+    //   libstdc++ 要 GCC 11，MSVC 早就有，libc++ 也要较新版本。
+    //   原文件在 Serializer 与 as_double() 里直接用了浮点重载，GCC 9（Ubuntu 20.04）编不过。
+    //
+    // 这里**不猜宏**，而是统一走可移植实现：snprintf("%.17g") 与 locale 无关的 istringstream。
+    //   为什么不用宏判断"有没有浮点重载"：__GLIBCXX__ 是**发布日期**而不是特性版本 ——
+    //   Ubuntu 20.04 的 GCC 9.5 日期（2022）比 GCC 11 的特性门槛（20210427）还晚，
+    //   按它判断会得出"有浮点重载"的错误结论。这坑当场踩过一次，所以直接不猜。
+    // 行为约束（与原文件意图一致）：
+    //   * 文本往返无精度损失：%.17g 正好是 double 的 max_digits10
+    //   * 解析与 locale 无关：显式 imbue(std::locale::classic())
+    // 代价：极少数情况下输出不"最短"（0.3 会写成 0.29999999999999999），
+    //       换来两个平台**行为完全一致**、不再有"这边能过那边不能过"的分支。
     namespace detail {
         /// 浮点 → 文本（往返精度）。返回写入长度，0 表示失败
         inline size_t float_to_chars(char* buf, size_t size, double value) {
-#if KRLN_HAS_FLOAT_CHARS
-            auto [ptr, ec] = std::to_chars(buf, buf + size, value);
-            return ec == std::errc() ? static_cast<size_t>(ptr - buf) : 0;
-#else
             const int written = std::snprintf(buf, size, "%.17g", value);
             return written > 0 ? static_cast<size_t>(written) : 0;
-#endif
         }
 
         /// 文本 → 浮点（与 locale 无关，必须整段用尽）。失败返回 false
         inline bool chars_to_float(const char* first, const char* last, double& out) {
-#if KRLN_HAS_FLOAT_CHARS
-            auto [ptr, ec] = std::from_chars(first, last, out);
-            return ec == std::errc() && ptr == last;
-#else
             std::istringstream stream(std::string(first, last));
             stream.imbue(std::locale::classic());
             stream >> out;
             return !stream.fail() && stream.eof();
-#endif
         }
     } // namespace detail
     // ===================== AlGUI vendor 补丁结束 =====================================

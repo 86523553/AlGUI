@@ -12,13 +12,24 @@ namespace alg::decl {
 namespace {
 
 bool is_ident_start(char c) {
-    return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-' || c == '.';
+    return std::isalpha(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-';
 }
-bool is_ident_char(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-' || c == '.';
+/// 名字字符**不含 '.' / '#' / ':'** —— 它们是选择器原子的分隔符。
+/// 一开始把它们也算作名字字符，结果 `button.primary` 被整个读成类型名 "button.primary"，
+/// 类选择器永远不命中（自检当场抓到）。名字与分隔符必须分开判定。
+bool is_name_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-';
 }
 bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+/// 值里出现 ':' 通常意味着**上一条声明漏了 ';'**（值把下一条的 "属性名:" 一起吞了）。
+/// 直接报"颜色里有非法字符"会让人往颜色上找原因 —— 报错要指向真正的原因。
+std::string missing_semicolon_hint(std::string_view value_text) {
+    return value_text.find(':') == std::string_view::npos
+               ? std::string{}
+               : std::string("（看起来是上一条声明漏了 ';'：值里混进了下一个 ':'）");
 }
 
 std::string trimmed(std::string_view text) {
@@ -96,7 +107,7 @@ public:
         while (!eof()) {
             if (peek() == '@') {                       // @media 之类：明确报"不支持"
                 const int line = line_;
-                std::string word = read_while([](char c) { return is_ident_char(c); });
+                std::string word = read_while([](char c) { return is_name_char(c); });
                 diags_.push_back({Diagnostic::Level::Error, line, col_,
                                   "不支持 @" + word + "（本实现只有选择器与声明，没有媒体查询/import）"});
                 skip_to_matching_brace_or_semicolon();
@@ -122,15 +133,13 @@ public:
                 diags_.push_back({Diagnostic::Level::Warning, line_, col_,
                                   "这条规则没有任何声明（空规则）"});
             }
-            for (const Selector& s : rule.selectors) seen_selectors_.push_back(s);
-            if (!rule.selectors.empty()) rules_.push_back(std::move(rule));
+            if (!rule.selectors.empty()) rules.push_back(std::move(rule));
             skip_blank();
         }
     }
 
     std::vector<Rule> rules;
     std::vector<Declaration> variables;
-    std::vector<Selector> seen_selectors;
 
 private:
     // ---- 基础扫描 ----
@@ -198,13 +207,13 @@ private:
         bool got_any = false;
 
         while (!eof() && peek() != '{' && peek() != ',' && peek() != '}') {
-            skip_blank_between_atoms(line, column);
+            skip_blank_between_atoms();
             if (eof() || peek() == '{' || peek() == ',' || peek() == '}') break;
 
             const char c = peek();
             if (c == '#') {
                 advance();
-                selector.id = read_while(is_ident_char);
+                selector.id = read_while(is_name_char);
                 if (selector.id.empty()) {
                     diags_.push_back({Diagnostic::Level::Error, line, column, "'#' 后面缺少 id"});
                     return false;
@@ -212,7 +221,7 @@ private:
                 selector.specificity += 100;
             } else if (c == '.') {
                 advance();
-                std::string name = read_while(is_ident_char);
+                std::string name = read_while(is_name_char);
                 if (name.empty()) {
                     diags_.push_back({Diagnostic::Level::Error, line, column, "'.' 后面缺少类名"});
                     return false;
@@ -221,32 +230,39 @@ private:
                 selector.specificity += 10;
             } else if (c == ':') {
                 advance();
-                const std::string pseudo = read_while(is_ident_char);
+                const std::string pseudo = read_while(is_name_char);
                 if (pseudo.empty()) {
                     diags_.push_back({Diagnostic::Level::Error, line, column, "':' 后面缺少伪类名"});
                     return false;
                 }
-                const int32_t state = pseudo_state(pseudo);
-                if (state < 0) {
-                    diags_.push_back({Diagnostic::Level::Error, line, column,
-                                      "不认识的伪类 ':" + pseudo +
-                                          "'（支持 :normal :hover :pressed/:active :checked "
-                                          ":disabled :focus）"});
-                    return false;
-                }
-                if (!selector.pseudo.empty()) {
-                    diags_.push_back({Diagnostic::Level::Warning, line, column,
-                                      "暂不支持多伪类组合，只取第一个 ':" + selector.pseudo + "'"});
-                } else {
+                if (pseudo == "root") {
+                    // `:root` 当变量袋用：变量在收尾时统一收集，这条规则不往控件上写值
                     selector.pseudo = pseudo;
-                    selector.state = state;
+                    selector.variables_only = true;
                     selector.specificity += 10;
+                } else {
+                    const int32_t state = pseudo_state(pseudo);
+                    if (state < 0) {
+                        diags_.push_back({Diagnostic::Level::Error, line, column,
+                                          "不认识的伪类 ':" + pseudo +
+                                              "'（支持 :root :normal :hover :pressed/:active "
+                                              ":checked :disabled :focus）"});
+                        return false;
+                    }
+                    if (!selector.pseudo.empty()) {
+                        diags_.push_back({Diagnostic::Level::Warning, line, column,
+                                          "暂不支持多伪类组合，只取第一个 ':" + selector.pseudo + "'"});
+                    } else {
+                        selector.pseudo = pseudo;
+                        selector.state = state;
+                        selector.specificity += 10;
+                    }
                 }
             } else if (c == '*' ) {
                 advance();                                  // 通配：不加特异性
                 got_any = true;
             } else if (is_ident_start(c) || std::isalpha(static_cast<unsigned char>(c))) {
-                std::string name = read_while(is_ident_char);
+                std::string name = read_while(is_name_char);
                 if (!selector.type.empty()) {
                     diags_.push_back({Diagnostic::Level::Error, line, column,
                                       "选择器里出现了两个类型名（本实现不支持后代/子代组合器）"});
@@ -267,7 +283,7 @@ private:
     }
 
     /// 选择器原子之间的空白：允许（`button .x` 这种后代组合器要报错，其余当分隔）
-    void skip_blank_between_atoms(int line, int column) {
+    void skip_blank_between_atoms() {
         if (eof() || !is_space(peek())) return;
         const size_t save_pos = pos_;
         const int save_line = line_;
@@ -300,7 +316,7 @@ private:
                 is_variable = true;
                 advance(); advance();
             }
-            std::string name = read_while(is_ident_char);
+            std::string name = read_while(is_name_char);
             if (name.empty()) {
                 diags_.push_back({Diagnostic::Level::Error, line, column, "声明缺少属性名"});
                 skip_to_matching_brace_or_semicolon();
@@ -372,18 +388,6 @@ private:
     }
 
 public:
-    /// 收尾：变量已经全部收集，这时才把每条声明的原文解析成类型化值
-    void resolve_values() {
-        for (Rule& rule : rules_) {
-            for (Declaration& decl : rule.declarations) {
-                parse_value_into(decl, decl.value.text, /*is_variable=*/decl.name.rfind("--", 0) == 0);
-            }
-        }
-        for (Declaration& var : variables) {
-            parse_value_into(var, var.value.text, /*is_variable=*/true);
-        }
-    }
-
     /// 把原文解析成类型化值；var(--x[, fallback]) 在这里替换
     bool parse_value_into(Declaration& decl, const std::string& raw, bool is_variable) {
         return parse_value(decl, raw, is_variable, 0);
@@ -444,7 +448,8 @@ private:
                 decl.value.color = color;
                 return true;
             }
-            diags_.push_back({Diagnostic::Level::Error, line_, col_, error + "：" + text});
+            diags_.push_back({Diagnostic::Level::Error, line_, col_,
+                              error + "：" + text + missing_semicolon_hint(text)});
             return false;
         }
         if (text.rfind("rgb(", 0) == 0 || text.rfind("rgba(", 0) == 0) {
@@ -565,6 +570,7 @@ const char* pseudo_name(int32_t state) {
 // ---------------------------------------------------------------------------
 bool Selector::matches(std::string_view node_type, std::string_view node_id,
                        const std::vector<std::string>& node_classes) const {
+    if (variables_only) return false;      // `:root` 只是变量袋，不匹配控件
     if (!type.empty() && type != node_type) return false;
     if (!id.empty() && id != node_id) return false;
     for (const std::string& want : classes) {
@@ -591,14 +597,14 @@ StyleSheet StyleSheet::parse(std::string_view css) {
     Parser parser(css, sheet.diagnostics_);
     parser.parse();
     sheet.rules_ = std::move(parser.rules);
-    sheet.variables = std::move(parser.variables);
+    sheet.variables_ = std::move(parser.variables);
 
     // 变量：任意位置出现的 `--name:` 都算（:root 只是习惯写法，不特殊对待）
     for (Rule& rule : sheet.rules_) {
         std::vector<Declaration> kept;
         for (Declaration& decl : rule.declarations) {
             if (decl.name.rfind("--", 0) == 0) {
-                sheet.variables.push_back(decl);
+                sheet.variables_.push_back(decl);
             } else {
                 kept.push_back(std::move(decl));
             }
@@ -606,8 +612,11 @@ StyleSheet StyleSheet::parse(std::string_view css) {
         rule.declarations = std::move(kept);
     }
 
-    // 变量齐了，这时才解析值（支持"变量先用在定义之前"）
-    for (Declaration& var : sheet.variables) {
+    // 变量齐了，这时才解析值（支持"变量先用在定义之前"）。
+    // 注意：替换 var() 走的是 Parser::find_variable，所以必须把收集到的变量塞回 parser，
+    // 否则 var(--x) 一律被判成"没有定义"（自检当场抓到这个 bug）。
+    parser.variables = sheet.variables_;
+    for (Declaration& var : sheet.variables_) {
         Declaration parsed = var;
         if (!parser.parse_value_into(parsed, var.value.text, true)) {
             var.value = Value{};

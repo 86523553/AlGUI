@@ -24,6 +24,9 @@ set(ALGUI_CORE_SOURCES
   src/widgets/label.cpp
   src/widgets/button.cpp
   src/abi/algui_abi.cpp
+  # 声明式层（可选模块）：CSS 式样式表解析 + 层叠求值。
+  # 它跟扩展控件一样只用公共 ABI 与 core 的纯数据类型，不认识任何具体控件的 setter。
+  src/decl/stylesheet.cpp
   # 扩展控件：只用公共 C ABI 实现，放在内核之外。
   # 它跟 src/core、src/backend 没有任何编译依赖 —— 只有 include/algui 的两个头。
   extras/algui_extras.cpp
@@ -107,6 +110,11 @@ endif()
 # vendored JSON 的冒烟测试：证明"拷进来的库"真的能用（版本/数值语义/异常语义都断言一遍）
 add_executable(algui_json_smoke tests/decl/json_smoke.cpp)
 target_link_libraries(algui_json_smoke PRIVATE krnln_json)
+
+# 样式表解析/层叠的断言测试（语义都要钉死：特异性、伪类槽、变量、以及"不支持的必须报出来"）
+add_executable(algui_decl_test tests/decl/stylesheet_test.cpp)
+target_include_directories(algui_decl_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_decl_test PRIVATE algui)
 
 # 编译期断言：公共头必须能被纯 C 编译器接受（规则 1 的自动 enforcement）
 add_library(algui_abi_c_check OBJECT tests/abi_c/test_c_header.c)

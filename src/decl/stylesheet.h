@@ -53,6 +53,9 @@ struct Selector {
     std::vector<std::string> classes; ///< .class（可多个）
     std::string pseudo;               ///< 伪类名（空 = 不限定状态）；见 pseudo_state()
     int32_t     state = -1;           ///< 伪类映射出的状态槽；-1 = 不限
+    /// `:root` 只当"变量袋"用（CSS 里它匹配根元素，这里严格地说**不匹配任何控件**）：
+    /// 变量在解析后统一收集，规则本身不往控件上写值，所以命中与否不影响结果。
+    bool        variables_only = false;
     uint32_t    specificity = 0;      ///< id*100 + class*10 + 伪类*10 + 类型*1
     size_t      order = 0;            ///< 出现顺序（同分时的决胜）
 
