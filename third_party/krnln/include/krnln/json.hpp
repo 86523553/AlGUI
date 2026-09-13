@@ -1,11 +1,11 @@
-﻿// json.hpp
+// json.hpp
 #ifndef KRLN_JSON_HPP
 #define KRLN_JSON_HPP
 
 #include <iostream>
 #include <variant>
 #include <vector>
-#include <unordered_map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -75,6 +75,68 @@ namespace krnln {
         constexpr explicit json_nullopt_t(_Tag) {}
     };
     inline constexpr json_nullopt_t json_does_not_exist{ json_nullopt_t::_Tag{} };
+    /// 主 JSON 类
+    class json;
+
+    /// JSON 对象（键 → 值）。
+    ///
+    /// 为什么**不**用 std::unordered_map<std::string, json>（跨平台修复，AlGUI vendor 时改的）：
+    ///   libstdc++ 会急切实例化 std::pair<const std::string, json>，而 json 在自己的类定义里
+    ///   还是不完整类型 —— GCC 直接报 "'std::pair<...>::second' has incomplete type"
+    ///   （MSVC 的 STL 对 unordered_map 的节点恰好是惰性的，所以只在 MSVC 下能过）。
+    /// 换成 vector<pair<string, json>> 后 MSVC 又反过来要求 pair 的元素完整，
+    /// 所以最终把容器**放在指针后面**：unique_ptr<container> 允许不完整类型，
+    /// 方法体一律放到 json 定义之后（那时 json 才完整）。这样两个编译器都能过。
+    ///
+    /// 顺带的好处：dump 的键序 = 插入序（原来 unordered_map 会让 pretty 输出的键序看着随机）。
+    /// 语义上仍是**值语义**：拷贝构造做深拷贝，不是共享（见下面的拷贝构造）。
+    /// 代价：每个非空对象多一次堆分配 —— 换来的是可移植，值得。
+    struct object {
+        using value_type = std::pair<std::string, json>;
+        using container = std::vector<value_type>;
+        using iterator = container::iterator;
+        using const_iterator = container::const_iterator;
+
+        object();
+        object(std::initializer_list<value_type> init);
+        object(const object& other);              ///< 深拷贝（不是共享存储）
+        object(object&& other) noexcept;
+        object& operator=(const object& other);
+        object& operator=(object&& other) noexcept;
+        ~object();
+
+        iterator begin() noexcept;
+        iterator end() noexcept;
+        const_iterator begin() const noexcept;
+        const_iterator end() const noexcept;
+        size_t size() const noexcept;
+        bool empty() const noexcept;
+
+        /// 查找；找不到返回 end()。键是大小写敏感、逐字节比较（与原来 unordered_map 一致）
+        iterator find(std::string_view key) noexcept;
+        const_iterator find(std::string_view key) const noexcept;
+        bool contains(std::string_view key) const noexcept;
+
+        /// 取值；缺键时插入 null（与 std::unordered_map::operator[] 行为一致）
+        json& operator[](const std::string& key);
+        /// 取值；缺键抛 json_exception
+        const json& at(std::string_view key) const;
+
+        /// 插入（缺键才插；已存在则保持原值 —— 与 std::unordered_map::emplace 一致）
+        void emplace(std::string key, json value);
+
+        size_t erase(std::string_view key);
+        void clear() noexcept;
+
+    private:
+        /// 惰性分配：默认构造的对象不带容器（JSON 里的 {} 不花一次堆分配）
+        void ensure();
+        const container& storage() const noexcept;
+
+        std::unique_ptr<container> items_;
+    };
+
+    /// 值的类型标签
     enum class type {
         String,
         Null,
@@ -83,12 +145,12 @@ namespace krnln {
         Array,
         Object
     };
-    /// 主 JSON 类
+
     class json {
     public:
         using null = std::monostate;
         using array = std::vector<json>;
-        using object = std::unordered_map<std::string, json>;
+        using object = krnln::object;
 
         // 原始数字，保留字符串形式，并标记是整数还是小数
         using variant_t = std::variant<null, bool, int64_t, uint64_t, double, krnln::unlnum, std::string, array, object>;
@@ -755,7 +817,13 @@ namespace krnln {
                 }
                 }, value_);
         }
-        const type type() {
+        /// 值的类型标签。
+        /// 注意名字：**不能**叫 type() —— 那会与上面的 enum class type 撞名，
+        /// GCC 直接报 "declaration of 'const krnln::type krnln::json::type()'
+        /// changes meaning of 'type'"，整个头文件编不过（MSVC 只是宽容）。
+        /// 这与 AlGUI ABI 里 alg_widget_state 类型名撞函数名是同一类问题：
+        /// 一个作用域里，类型名和函数名不能重名。
+        const krnln::type kind() {
             switch (value_.index())
             {
             case 0: return type::Null;
@@ -1102,6 +1170,97 @@ namespace krnln {
             }
         }
     };
+
+    // ---------------------------------------------------------------------
+    //  object 的方法体：放在 json 完整之后
+    //  （在 json 定义里写会立刻要求 json 完整，那正是原来编不过的原因）
+    // ---------------------------------------------------------------------
+    inline object::object() = default;
+    inline object::object(std::initializer_list<value_type> init)
+        : items_(std::make_unique<container>(init)) {}
+    inline object::object(const object& other)
+        : items_(other.items_ ? std::make_unique<container>(*other.items_) : nullptr) {}
+    inline object::object(object&& other) noexcept : items_(std::move(other.items_)) {}
+    inline object& object::operator=(const object& other) {
+        if (this != &other) {
+            // 深拷贝：JSON 是值语义，拷贝出来的对象必须能独立修改
+            items_ = other.items_ ? std::make_unique<container>(*other.items_) : nullptr;
+        }
+        return *this;
+    }
+    inline object& object::operator=(object&& other) noexcept {
+        items_ = std::move(other.items_);
+        return *this;
+    }
+    inline object::~object() = default;
+
+    inline void object::ensure() {
+        if (!items_) items_ = std::make_unique<container>();
+    }
+
+    inline const object::container& object::storage() const noexcept {
+        static const container kEmpty{};
+        return items_ ? *items_ : kEmpty;
+    }
+
+    inline object::iterator object::begin() noexcept { ensure(); return items_->begin(); }
+    inline object::iterator object::end() noexcept { ensure(); return items_->end(); }
+    inline object::const_iterator object::begin() const noexcept { return storage().begin(); }
+    inline object::const_iterator object::end() const noexcept { return storage().end(); }
+    inline size_t object::size() const noexcept { return storage().size(); }
+    inline bool object::empty() const noexcept { return storage().empty(); }
+
+    inline object::iterator object::find(std::string_view key) noexcept {
+        ensure();
+        for (auto it = items_->begin(); it != items_->end(); ++it) {
+            if (it->first == key) return it;
+        }
+        return items_->end();
+    }
+
+    inline object::const_iterator object::find(std::string_view key) const noexcept {
+        const container& c = storage();
+        for (auto it = c.begin(); it != c.end(); ++it) {
+            if (it->first == key) return it;
+        }
+        return c.end();
+    }
+
+    inline bool object::contains(std::string_view key) const noexcept {
+        return find(key) != storage().end();
+    }
+
+    inline json& object::operator[](const std::string& key) {
+        ensure();
+        auto it = find(key);
+        if (it != items_->end()) return it->second;
+        items_->emplace_back(key, json());
+        return items_->back().second;
+    }
+
+    inline const json& object::at(std::string_view key) const {
+        auto it = find(key);
+        if (it == storage().end()) throw json_exception("Key not found: " + std::string(key));
+        return it->second;
+    }
+
+    inline void object::emplace(std::string key, json value) {
+        ensure();
+        auto it = find(key);
+        if (it != items_->end()) return;          // 已存在则保持原值
+        items_->emplace_back(std::move(key), std::move(value));
+    }
+
+    inline size_t object::erase(std::string_view key) {
+        auto it = find(key);
+        if (it == end()) return 0;
+        items_->erase(it);
+        return 1;
+    }
+
+    inline void object::clear() noexcept {
+        if (items_) items_->clear();
+    }
 
 } // namespace krnln
 

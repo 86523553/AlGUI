@@ -124,6 +124,15 @@ int run_checks() {
     check(doc.dump(false, false) == doc.dump(false, false), "同一对象重复 dump 稳定");
     check(!doc.dump(true, true).empty(), "pretty dump 可用（非空）");
 
+    // ---- 3a. 键序 = 插入序（跨平台修复 object 时顺带得到的性质）----
+    // 原来对象是 unordered_map，pretty 输出的键序看着是随机的 —— 对"人读/进版本库"的
+    // 声明式文件来说这是硬伤。现在 dump 出来的顺序必须与插入顺序一致。
+    {
+        json ordered = json::parse_from(R"({"z":1,"a":2,"m":3})");
+        const std::string dumped = ordered.dump(false, false);
+        check(dumped == R"({"z":1,"a":2,"m":3})", "对象键序 = 插入序（不再随机）", dumped);
+    }
+
     // ---- 3b. 转义与换行：值层面验证（放在普通字符串里写，免得跟原始字符串字面量的结束符打架）----
     const json esc = json::parse_from("{\"t\": \"a\\\"b\\\\c\\nd\"}");
     check(esc["t"].as_string() == "a\"b\\c\nd", "引号/反斜杠/换行转义正确还原",
