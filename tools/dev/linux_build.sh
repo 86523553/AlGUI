@@ -19,6 +19,19 @@ unset DISPLAY
 ./algui_demo --selftest
 ls -l algui_selftest.png
 
+echo "=== 离屏 PNG 像素断言（含图像层：九宫格 / 五态图 / 图标按钮） ==="
+# 关键：Linux 用 cairo 解码 PNG、Windows 用 WIC，两边是**完全不同的解码与贴图实现**，
+# 而期望值是同一份素材色 —— 这里通过就等于图像层真的跨平台了。
+python3 "${SRC_DIR}/tools/dev/png_probe.py" algui_selftest.png \
+  "内置按下:440,100=2C4C80" \
+  "内置选中:706,100=2E8660" \
+  "九宫格角:330,210=DC4646" \
+  "九宫格边:332,226=E6DC50" \
+  "九宫格心:350,226=3C6EC8" \
+  "五态正常:540,226=3E66A8" \
+  "五态悬停:740,226=507CC6" \
+  "图标按钮:40,226=60529C"
+
 echo "=== Xvfb 下的真实 X11 窗口路径 ==="
 if command -v Xvfb >/dev/null 2>&1 && command -v xwd >/dev/null 2>&1; then
   pkill -x Xvfb 2>/dev/null || true
