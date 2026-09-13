@@ -173,4 +173,10 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    # Windows 控制台默认是 GBK，打印 ✔/✘ 会抛 UnicodeEncodeError —— 那会让"全部通过"
+    # 也变成退出码 1（本工具是要写进脚本里看退出码的）。显式把 stdout 切到 UTF-8。
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
     raise SystemExit(main(sys.argv))

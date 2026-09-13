@@ -4,11 +4,13 @@
 //  与 algui.hpp 同样的约定：只是对 C ABI 的薄包装，不引入虚表、不影响 ABI 契约。
 //  扩展控件本身不是内核的一部分（见 extras/algui_extras.cpp），所以封装也单独放一个
 //  头文件，不用扩展的人不必看到它们。
+//  （编辑框的值就用控件文本：`.text("初值")` / `.text_utf8()` —— 与其它控件同一套访问器。）
 //
 //      algui::Extras extras(engine);            // 自动 algui_extras_register
 //      algui::Ui ui(root);
 //      ui_extras.icon_button(ui, r, "图标").icon(img).icon_size(20).bg(ALG_STATE_NORMAL, purple);
 //      ui_extras.image_button(ui, r, "五态").states_image(strip, 5);
+//      ui_extras.edit_box(ui, r, "初值").password().max_length(12).placeholder("口令");
 //
 //  也可以直接 algui_extras.h 那套 C 函数跟 algui.hpp 混着用，两边是同一批句柄。
 // ============================================================================
@@ -93,6 +95,37 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+//  编辑框
+// ---------------------------------------------------------------------------
+class EditBox : public WidgetApi<EditBox> {
+public:
+    EditBox() = default;
+    explicit EditBox(alg_widget* handle) : WidgetApi<EditBox>(handle) {}
+
+    /// 值就用控件文本：.text("初值") / .text_utf8() 直接读写真实值（密码模式下也是明文）
+    EditBox& placeholder(const char* text_utf8) {
+        algui_edit_box_set_placeholder(handle_, text_utf8);
+        return *this;
+    }
+    EditBox& readonly(bool on = true) { algui_edit_box_set_readonly(handle_, on ? 1 : 0); return *this; }
+    EditBox& password(bool on = true) { algui_edit_box_set_password(handle_, on ? 1 : 0); return *this; }
+    EditBox& max_length(int32_t clusters) {
+        algui_edit_box_set_max_length(handle_, clusters);
+        return *this;
+    }
+    /// 光标按**字符簇**计数（0 = 开头）
+    EditBox& caret(int32_t cluster_index) {
+        algui_edit_box_set_caret(handle_, cluster_index);
+        return *this;
+    }
+
+    int32_t caret() const { return algui_edit_box_caret(handle_); }
+    int32_t length() const { return algui_edit_box_length(handle_); }
+    int32_t edit_count() const { return algui_edit_box_edit_count(handle_); }
+    bool    caret_visible() const { return algui_edit_box_caret_visible(handle_) != 0; }
+};
+
+// ---------------------------------------------------------------------------
 //  注册入口：一个对象管住"注册过没注册过"
 // ---------------------------------------------------------------------------
 class Extras {
@@ -101,7 +134,7 @@ public:
     explicit Extras(const Engine& engine) : Extras(engine.handle()) {}
 
     /// 扩展控件类的个数（algui_extras_register 全部注册成功时就是这个数）
-    static constexpr int kClassCount = 2;
+    static constexpr int kClassCount = 3;
     bool ok() const noexcept { return registered_ == kClassCount; }
     int  registered() const noexcept { return registered_; }
 
@@ -125,6 +158,13 @@ inline ImageButton image_button(const Ui& ui, const alg_rect& r, const char* tex
     ImageButton button(w);
     if (text_utf8 != nullptr && text_utf8[0] != '\0') button.text(text_utf8);
     return button;
+}
+
+inline EditBox edit_box(const Ui& ui, const alg_rect& r, const char* text_utf8 = "") {
+    alg_widget* w = alg_widget_create_ex(ui.handle(), ALGUI_CLASS_EDIT_BOX, &r);
+    EditBox box(w);
+    if (text_utf8 != nullptr && text_utf8[0] != '\0') box.text(text_utf8);
+    return box;
 }
 
 } // namespace algui

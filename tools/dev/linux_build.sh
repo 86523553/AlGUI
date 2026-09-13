@@ -24,13 +24,19 @@ echo "=== 样式表解析与层叠断言 ==="
 echo "=== 声明式层端到端（JSON → 控件树 → 样式） ==="
 "$BUILD_DIR/algui_document_test"
 
+echo "=== 编辑框 + 字符输入通路断言（字符簇光标 / 控制键 / 只读 / 掩码 / 闪烁 / JSON+CSS） ==="
+"$BUILD_DIR/algui_edit_box_test"
+
 echo "=== 无头自检（离屏 → PNG，无需 DISPLAY） ==="
-cd "$BUILD_DIR"
+# 从**源码根目录**跑：素材查找顺序里有编译期注入的工程根，但声明式层的 "@gear"
+# 是按声明路径（assets/...）相对 cwd 解的 —— 从 build 目录跑会报"素材读不出来"。
+# Windows 侧的文档命令也是在仓库根目录跑的，两边保持一致。
+cd "$SRC_DIR"
 unset DISPLAY
-./algui_demo --selftest
+"$BUILD_DIR/algui_demo" --selftest
 ls -l algui_selftest.png
 
-echo "=== 离屏 PNG 像素断言（含图像层：九宫格 / 五态图 / 图标按钮） ==="
+echo "=== 离屏 PNG 像素断言（含图像层：九宫格 / 五态图 / 图标按钮；含编辑框：光标 / 聚焦边框 / 底色） ==="
 # 关键：Linux 用 cairo 解码 PNG、Windows 用 WIC，两边是**完全不同的解码与贴图实现**，
 # 而期望值是同一份素材色 —— 这里通过就等于图像层真的跨平台了。
 python3 "${SRC_DIR}/tools/dev/png_probe.py" algui_selftest.png \
@@ -41,7 +47,10 @@ python3 "${SRC_DIR}/tools/dev/png_probe.py" algui_selftest.png \
   "九宫格心:350,226=3C6EC8" \
   "五态正常:540,226=2878C4" \
   "五态悬停:740,226=4C98E2" \
-  "图标按钮:40,226=60529C"
+  "图标按钮:40,226=60529C" \
+  "编辑框光标:40,594=FF5C5C" \
+  "编辑框焦点边框:28,594=FFB020" \
+  "密码框底色:490,594=6E4A2E"
 
 echo "=== Xvfb 下的真实 X11 窗口路径 ==="
 if command -v Xvfb >/dev/null 2>&1 && command -v xwd >/dev/null 2>&1; then

@@ -134,6 +134,16 @@ endif()
 add_executable(algui_json_smoke tests/decl/json_smoke.cpp)
 target_link_libraries(algui_json_smoke PRIVATE krnln_json)
 
+# 编辑框 + 字符输入通路的断言测试（字符簇光标 / 控制键 / 最大长度 / 只读 / 掩码 / 闪烁）
+# 它只用公共 ABI（algui.h + algui_extras.h）：扩展控件 + 新输入通路一件事就能覆盖
+add_executable(algui_edit_box_test tests/extras/edit_box_test.cpp)
+target_include_directories(algui_edit_box_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_edit_box_test PRIVATE algui)
+if(ALGUI_BUILD_DECL)
+  # 带上声明式层的那一段断言：JSON + CSS 能不能直接生成并配置编辑框
+  target_compile_definitions(algui_edit_box_test PRIVATE ALGUI_EDIT_TEST_HAS_DECL=1)
+endif()
+
 if(ALGUI_BUILD_DECL)
   # 样式表解析/层叠的断言测试（语义钉死：特异性、伪类槽、变量、以及"不支持的必须报出来"）
   add_executable(algui_decl_test tests/decl/stylesheet_test.cpp)

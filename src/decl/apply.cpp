@@ -1,5 +1,7 @@
 #include "decl/apply.h"
 
+#include <algui/algui_extras.h>   // 扩展控件的样式属性名（只为了"已知名字表"，不是依赖它）
+
 #include <algorithm>
 #include <array>
 #include <functional>
@@ -13,12 +15,18 @@ namespace {
 
 // 已知属性表只用于**统计与提示**，不用于拦截：内核接受任意名字（自定义属性就是这么用的）。
 // 但属性名拼错必须能被发现 —— XCGUI 的 "image_leav" 会静默不生效，最后没人知道为什么。
-constexpr std::array<const char*, 14> kKnownProperties = {
+// 扩展控件把自己认领的属性名也登记进来（编辑框的 placeholder/readonly/...）：
+// 否则样式表里写对的名字会被报成"不在已知表里"，警告变成噪音就没人看了。
+constexpr std::array<const char*, 21> kKnownProperties = {
     ALG_STYLE_BACKGROUND,     ALG_STYLE_TEXT_COLOR,     ALG_STYLE_BORDER_COLOR,
     ALG_STYLE_BORDER_RADIUS,  ALG_STYLE_BORDER_WIDTH,  ALG_STYLE_PADDING_X,
     ALG_STYLE_PADDING_Y,      ALG_STYLE_GRADIENT_START, ALG_STYLE_GRADIENT_END,
     ALG_STYLE_GRADIENT_AXIS,  ALG_STYLE_PRESS_OFFSET_X, ALG_STYLE_PRESS_OFFSET_Y,
     ALG_STYLE_FONT_SIZE,      ALG_STYLE_BACKGROUND_IMAGE,
+    // 编辑框（extras/algui_extras.h）
+    ALGUI_STYLE_READONLY,     ALGUI_STYLE_PASSWORD,     ALGUI_STYLE_MAX_LENGTH,
+    ALGUI_STYLE_PLACEHOLDER,  ALGUI_STYLE_PLACEHOLDER_COLOR,
+    ALGUI_STYLE_CARET_COLOR,  ALGUI_STYLE_CARET_BLINK,
 };
 
 alg_color to_abi(Color c) noexcept { return alg_color{c.r, c.g, c.b, c.a}; }

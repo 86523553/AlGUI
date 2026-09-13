@@ -13,7 +13,9 @@
 #include <algui/algui.hpp>          // C++ 链式封装（纯 header，可只用 C ABI 而不用它）
 #include <algui/algui_extras.h>     // 扩展控件（图标按钮 / 状态图片按钮），同样只用公共 ABI
 #include <algui/algui_extras.hpp>   // 扩展控件的 C++ 链式封装（可选，header-only）
-#include "decl/document.h"       // 声明式层：JSON 结构 + CSS 式样式
+#if defined(ALGUI_DEMO_HAS_DECL)
+#  include "decl/document.h"       // 声明式层：JSON 结构 + CSS 式样式（ALGUI_BUILD_DECL=OFF 时没有它）
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -451,7 +453,7 @@ int main(int argc, char** argv) {
 
     alg_window_desc window_desc{};
     window_desc.struct_size = sizeof(window_desc);
-    window_desc.title_utf8 = "AlGUI v0.6 — 声明式层：JSON 结构 + CSS 式样式";
+    window_desc.title_utf8 = "AlGUI v0.7 — 字符输入通路 + 编辑框（扩展控件，光标按字符簇）";
     window_desc.width = 900;
     window_desc.height = 690;
 
@@ -474,7 +476,7 @@ int main(int argc, char** argv) {
 
     const alg_rect title_rect{28.0f, 16.0f, 844.0f, 26.0f};
     alg_widget* title = alg_label_create(root, &title_rect,
-                                         "AlGUI v0.6 — 前四排手写；第五排整排来自 JSON + CSS（含被样式化的涟漪与图标）");
+                                         "AlGUI v0.7 — 前五排手写 + JSON/CSS；最后一排是编辑框（字符输入通路是 v0.7 新加的）");
     alg_widget_set_font_size(title, 15.5f);
 
     const alg_rect emoji_rect{28.0f, 46.0f, 844.0f, 24.0f};
@@ -548,8 +550,9 @@ int main(int argc, char** argv) {
     alg_image* btn_skin   = load_asset(engine, "assets/btn_skin.png");
     alg_image* btn_states = load_asset(engine, "assets/btn_states.png");
 
-    const int extras_registered = algui_extras_register(engine);   // 注册图标按钮 / 状态图片按钮
-    std::printf("[AlGUI] 扩展控件类注册 %d 个（icon_button / image_button）\n", extras_registered);
+    const int extras_registered = algui_extras_register(engine);   // 注册图标/状态图按钮 + 编辑框
+    std::printf("[AlGUI] 扩展控件类注册 %d 个（icon_button / image_button / edit_box）\n",
+                extras_registered);
 
     const float ex_y = 204.0f;
     const float ex_w = 180.0f;
@@ -635,12 +638,16 @@ int main(int argc, char** argv) {
     //  重点看两件事：
     //    1) 内置按钮与扩展控件（涟漪、图标按钮）用的是同一套"type/id/class + 样式属性"
     //    2) 涟漪的时长与颜色来自 CSS —— 效果参数没有焊在控件里
-    alg::decl::Document decl_doc;
+    // 这一排的控件句柄**无条件**声明：ALGUI_BUILD_DECL=OFF 时它们保持 nullptr，
+    // 下面的自检按"没这个控件"处理（否则关掉声明式层连 demo 都编不过 —— 那条路以前没人走过）
     alg_widget* decl_btn = nullptr;
     alg_widget* decl_ripple = nullptr;
     alg_widget* decl_icon = nullptr;
+    alg_widget* decl_edit = nullptr;
 #if defined(ALGUI_DEMO_HAS_DECL)
     {
+        // 注意：JSON 里不能有裸换行（CSS 必须写在一行），
+        // 否则解析器会（正确地）报 Unescaped control character —— 踩过一次，记在 HANDOFF 里。
         static const char* decl_json = R"({
           "assets": { "gear": "assets/icon_gear.png" },
           "styles": [
@@ -648,7 +655,9 @@ int main(int argc, char** argv) {
             "button.primary:hover { background-color: #3E8E64; }",
             "#declRipple { background-color: #3A2E52; border-radius: 20px; color: #F0EAF8; ripple-duration: 600ms; ripple-color: rgba(255, 214, 102, 150); }",
             "#declIcon { background-color: #1E4A6E; background-image: \"@gear\"; }",
-            "#declRow { }"
+            "#declRow { }",
+            "#declEdit { background-color: #262A33; color: #E8ECF4; border-color: #3E4450; border-width: 2px; border-radius: 8px; padding-x: 12px; padding-y: 6px; caret-color: #FF5C5C; max-length: 16; placeholder: \"点这里输入…\"; }",
+            "#declEdit:focus { border-color: #FFB020; }"
           ],
           "window": { "children": [
             { "type": "button", "id": "declBtn", "class": "primary", "text": "JSON 按钮",
@@ -656,10 +665,11 @@ int main(int argc, char** argv) {
             { "type": "ripple_button", "id": "declRipple", "text": "样式化的涟漪",
               "rect": [224, 326, 180, 44] },
             { "type": "algui.icon_button", "id": "declIcon", "text": "样式图标",
-              "rect": [420, 326, 180, 44] }
+              "rect": [420, 326, 180, 44] },
+            { "type": "algui.edit_box", "id": "declEdit", "text": "", "rect": [28, 574, 280, 40] }
           ]}
         })";
-        decl_doc = alg::decl::Document::build(engine, root, decl_json);
+        alg::decl::Document decl_doc = alg::decl::Document::build(engine, root, decl_json);
         std::printf("[AlGUI] 声明式层: 构建%s, 节点=%zu, 素材解码=%zu 个, 诊断 %zu 条\n",
                     decl_doc.ok() ? "成功" : "有错误",
                     decl_doc.root().count(), decl_doc.decoded_asset_count(),
@@ -668,11 +678,74 @@ int main(int argc, char** argv) {
         if (alg::decl::Node* node = decl_doc.root().find_by_id("declBtn")) decl_btn = node->widget;
         if (alg::decl::Node* node = decl_doc.root().find_by_id("declRipple")) decl_ripple = node->widget;
         if (alg::decl::Node* node = decl_doc.root().find_by_id("declIcon")) decl_icon = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("declEdit")) decl_edit = node->widget;
     }
 #endif
 
+    // 这三个句柄只在声明式那段里被赋值（demo 不需要再用它们）；关掉声明式层时它们保持 nullptr，
+    // 于是编译器会报"已初始化但未引用" —— 显式吃掉这个警告，而不是为了消警告去编造一次使用
+    (void)decl_btn;
+    (void)decl_ripple;
+    (void)decl_icon;
+
+    // ---- F) 编辑框：字符输入通路 + 字符簇光标 ----
+    //  这一排演示三件事：
+    //    1. 编辑框是**扩展控件**（extras/），内核里只有"字符输入"这一条通路是新增的；
+    //    2. 值和控件文本是同一份数据：alg_widget_get_text 拿到真实值（密码模式也是明文）；
+    //    3. 外观与行为属性全部走命名样式属性 —— 上面那个框的外观与 max-length 全写在 CSS 里。
+    const float ed_y = 574.0f;
+    const float ed_h = 40.0f;
+
+    // 主编辑框（自检里被敲字的那个）：声明式层在场时它就是上面 JSON + CSS 生成的那个
+    // —— 外观与行为全写在 CSS 里，这正是"扩展控件不需要声明式层加一行"的证明。
+    // 关掉声明式层（ALGUI_BUILD_DECL=OFF）时用 C++ API 就地建一个等价的：
+    // 那个开关的承诺是"整块能关掉"，demo 自检在两种配置下都得能跑。
+    alg_widget* edit_main = decl_edit;
+#if !defined(ALGUI_DEMO_HAS_DECL)
+    {
+        const alg_rect r{28.0f, ed_y, 280.0f, ed_h};
+        edit_main = alg_widget_create_ex(root, ALGUI_CLASS_EDIT_BOX, &r);
+        algui_edit_box_set_placeholder(edit_main, "点这里输入…");
+        algui_edit_box_set_max_length(edit_main, 16);
+        alg_widget_set_style_color_all(edit_main, ALG_STYLE_BACKGROUND, alg_color{38, 42, 51, 255});
+        alg_widget_set_style_color_all(edit_main, ALG_STYLE_TEXT_COLOR, alg_color{232, 236, 244, 255});
+        alg_widget_set_style_color(edit_main, ALG_STYLE_BORDER_COLOR, alg_color{62, 68, 80, 255},
+                                   ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_color(edit_main, ALG_STYLE_BORDER_COLOR, alg_color{255, 176, 32, 255},
+                                   ALG_STATE_FOCUSED);
+        alg_widget_set_style_color(edit_main, ALGUI_STYLE_CARET_COLOR, alg_color{255, 92, 92, 255},
+                                   ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(edit_main, ALG_STYLE_BORDER_RADIUS, 8.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(edit_main, ALG_STYLE_BORDER_WIDTH, 2.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(edit_main, ALG_STYLE_PADDING_X, 12.0f, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(edit_main, ALG_STYLE_PADDING_Y, 6.0f, ALG_STYLE_ANY_STATE);
+    }
+#endif
+    algui::EditBox w_password = algui::edit_box(ui, alg_rect{324.0f, ed_y, 180.0f, ed_h}, "秘密123")
+                                    .password()
+                                    .max_length(12)
+                                    .placeholder("口令");
+    algui::EditBox w_readonly = algui::edit_box(ui, alg_rect{520.0f, ed_y, 180.0f, ed_h}, "只读")
+                                    .readonly();
+    alg_widget* edit_password = extras_registered ? w_password.handle() : nullptr;
+    alg_widget* edit_readonly = extras_registered ? w_readonly.handle() : nullptr;
+    // 密码框换个**独有的**底色：与窗口背景、与其它控件的颜色都不撞，
+    // 于是 Linux 的 X11 窗口检查可以按"像素计数"证明编辑框真的画到了窗口里
+    alg_widget_set_style_color_all(edit_password, ALG_STYLE_BACKGROUND, alg_color{110, 74, 46, 255});
+    alg_widget_set_style_color_all(edit_password, ALG_STYLE_BORDER_COLOR,
+                                   alg_color{156, 122, 80, 255});
+    alg_widget_set_style_color_all(edit_readonly, ALG_STYLE_BACKGROUND, alg_color{36, 48, 40, 255});
+
+    const alg_rect edit_hint_rect{716.0f, ed_y, 156.0f, ed_h};
+    alg_widget* edit_hint = alg_label_create(root, &edit_hint_rect,
+                                             "焦点在哪个框，字符就进哪个框\nTab 切换，Esc 退出编辑");
+    alg_widget_set_font_size(edit_hint, 12.0f);
+    alg_widget_set_text_wrap(edit_hint, 1);
+    alg_widget_set_text_color(edit_hint, alg_color{128, 134, 148, 255});
+
     const alg_rect status_rect{28.0f, 384.0f, 844.0f, 26.0f};
-    g_status = alg_label_create(root, &status_rect, "尚未交互");
+    g_status = alg_label_create(root, &status_rect,
+                                "尚未交互 —— 最后一排是编辑框：点进去敲字（中文/emoji 都试试）");
     alg_widget_set_text_color(g_status, alg_color{150, 214, 170, 255});
 
     std::snprintf(g_backend_buffer, sizeof(g_backend_buffer),
@@ -687,16 +760,14 @@ int main(int argc, char** argv) {
     alg_widget_set_font_size(g_backend_label, 13.0f);
     alg_widget_set_text_color(g_backend_label, alg_color{140, 190, 230, 255});
 
-    const alg_rect hint_rect{28.0f, 446.0f, 844.0f, 200.0f};
+    const alg_rect hint_rect{28.0f, 446.0f, 844.0f, 112.0f};
     alg_widget* hint = alg_label_create(root, &hint_rect,
-        "第四排靠命名样式属性描述外观（background-color / border-radius / border-width / border-color / color）；\n"
-        "第五排整排来自 JSON + CSS —— 结构写 JSON（type/id/class/rect/children），外观写 CSS，代码没设过一次颜色。\n"
-        "CSS 支持类型 / .class / #id / :hover :pressed :checked :disabled :focus，特异性 id100+class10+伪类10+类型1，同分看顺序；\n"
-        "--变量 + var() 就是换肤入口：Document::reapply_styles(新表) 重算一遍，值没变不重绘（原样重套 = 0 次写入）。\n"
-        "第五排涟漪的 duration 与颜色写在 CSS 里（ripple-duration / ripple-color）—— 效果参数没有焊在控件里；\n"
-        "图标按钮的图来自 CSS 的 background-image: \"@gear\"（素材按名字引用、按路径缓存、缺失会报错而不是静默空白）。\n"
-        "看图：JSON 按钮的中绿来自类选择器，涟漪的紫来自 #id 规则，样式图标的蓝+齿轮来自 CSS 底色与图像属性。\n"
-        "内核只加了一样东西：控件持有一袋命名值（数/色/串/图像句柄），绘制时按名字读 —— 所以扩展控件同样可被样式化。");
+        "第四排靠命名样式属性描述外观；第五排整排来自 JSON + CSS（结构写 JSON、外观写 CSS，代码没设过一次颜色）。\n"
+        "CSS 支持类型/.class/#id/:hover :focus 等；--变量 + var() 就是换肤入口（reapply_styles 重算）。\n"
+        "涟漪的时长与颜色、图标按钮的图（background-image: \"@gear\"）都写在 CSS 里。\n"
+        "最后一排是编辑框（同样只用公共 ABI 实现）：值就是控件文本，光标按字符簇走。\n"
+        "密码框取回的是明文（掩码只在绘制时做）；底色/边框/内边距/光标色/max-length/占位文字全在 CSS 里。\n"
+        "Tab 切换焦点，Esc 退出编辑；字符只进焦点控件 —— 这是内核 v0.7 新增的那条通路。");
     alg_widget_set_font_size(hint, 13.0f);
     alg_widget_set_text_wrap(hint, 1);
     alg_widget_set_text_color(hint, alg_color{128, 134, 148, 255});
@@ -774,6 +845,55 @@ int main(int argc, char** argv) {
             std::strcmp(ripple_name, "缺省值") == 0 && rev_same == rev_before &&
             rev_changed == rev_before + 1;
 
+        // 6) 编辑框：字符输入真的进了焦点控件；光标按字符簇；密码框的值是明文
+        //    （这条路在 tests/extras/edit_box_test.cpp 里有 55 项断言；这里只留"窗口里看得见"的那几条）
+        int edit_ok = 1;
+        if (edit_main == nullptr || edit_password == nullptr || edit_readonly == nullptr) {
+            edit_ok = 0;
+        } else {
+            // 点进第一个框（鼠标点击也该聚焦 —— 焦点来源不止 Tab/程序化）
+            alg_window_inject_mouse(window, 0, 40.0f, ed_y + ed_h * 0.5f);
+            alg_window_inject_mouse(window, 1, 40.0f, ed_y + ed_h * 0.5f);
+            alg_window_inject_mouse(window, 2, 40.0f, ed_y + ed_h * 0.5f);
+            const int focus_by_click = alg_window_focused_widget(window) == edit_main ? 1 : 0;
+
+            alg_window_inject_text(window, "AlGUI");
+            alg_window_inject_text(window, "\xF0\x9F\x98\x80");          // 😀（非 BMP）
+            alg_window_inject_key(window, ALG_KEY_LEFT, 0);              // 左移一格 = 跨过整个 emoji
+            alg_window_inject_key(window, ALG_KEY_RIGHT, 0);             // 再右移回来
+            alg_window_inject_key(window, ALG_KEY_BACKSPACE, 0);         // 退格删掉**整个** emoji 簇
+            // 若光标按 wchar_t 走，上面这次退格只会删掉代理对的一半 —— 值会变成非法 UTF-8
+            const char* got = alg_widget_get_text(edit_main);
+            const int caret_after = algui_edit_box_caret(edit_main);
+            const int length_after = algui_edit_box_length(edit_main);
+
+            // 光标回开头：这样窗口像素自检里"光标就在内边距起点"是个确定位置
+            algui_edit_box_set_caret(edit_main, 0);
+
+            std::snprintf(g_status_buffer, sizeof(g_status_buffer),
+                          "编辑框：点击聚焦=%d, 值=\"%s\", 光标=%d, 字符簇长度=%d, 修改=%d 次",
+                          focus_by_click, got, caret_after, length_after,
+                          algui_edit_box_edit_count(edit_main));
+            alg_widget_set_text(g_status, g_status_buffer);
+
+            edit_ok = focus_by_click && std::strcmp(got, "AlGUI") == 0 && length_after == 5 &&
+                      caret_after == 5;
+        }
+        // 密码框：值仍然是明文（掩码只在绘制时做）；只读框：注入字符不改值
+        const char* password_value = edit_password != nullptr ? alg_widget_get_text(edit_password)
+                                                              : "";
+        int readonly_ok = 1;
+        if (edit_readonly != nullptr) {
+            algui_edit_box_focus(edit_readonly);
+            alg_window_inject_text(window, "不该生效");
+            readonly_ok = std::strcmp(alg_widget_get_text(edit_readonly), "只读") == 0;
+            algui_edit_box_focus(edit_main);          // 交还焦点，后面的像素自检靠它
+            algui_edit_box_set_caret(edit_main, 0);
+        }
+        const bool edit_all_ok =
+            edit_ok && readonly_ok && std::strcmp(password_value, "秘密123") == 0 &&
+            algui_edit_box_length(edit_password) == 5;      // 秘密123 = 5 个字符簇
+
         const char* output = "algui_selftest.png";
 
         // 6) 句柄表专项验证：失效句柄 / 类型错用 / 槽位复用 都应被确定性拒绝
@@ -794,6 +914,12 @@ int main(int argc, char** argv) {
         alg_widget_set_text(doomed, "不该生效");      // 无效句柄：应被静默拒绝，不崩
         const bool stale_rejected = (kind_after_destroy == -1) && (kind_of_stale_after_reuse == -1);
         const bool type_rejected = (kind_of_window_handle == -1);
+
+        // 把指针移到"五态图"那个按钮上，两个目的：
+        //   1. 悬停态优先于焦点态（禁用 > 按下 > 选中 > 悬停 > 焦点 > 正常），
+        //      指针停在编辑框上时它显示的是 hover 边框，像素自检要的是 :focus 边框；
+        //   2. 恢复五态图按钮的悬停格 —— 它那一条像素断言依赖"捕获时指针停在它上面"。
+        alg_window_inject_mouse(window, 0, 740.0f, ex_y + bh * 0.5f);
 
         const int ok = alg_window_render_to_png(window, output, 0, 0);
 
@@ -828,13 +954,24 @@ int main(int argc, char** argv) {
                     {60, 282, alg_color{75, 58, 110, 255},   "样式驱动底色"},
                     {256, 282, alg_color{192, 138, 46, 255}, "样式·选中态"},
                     // --- 声明式那一排：颜色全部写在 CSS 里，代码没设过任何一次 ---
+                    // （关掉声明式层时这一排控件不存在，采样点自然也就不用查）
+#if defined(ALGUI_DEMO_HAS_DECL)
                     {60, 348, alg_color{46, 110, 78, 255},   "JSON按钮(CSS 类选择器)"},
                     {256, 348, alg_color{58, 46, 82, 255},   "JSON涟漪(CSS 给底色)"},
                     {440, 348, alg_color{30, 74, 110, 255},  "JSON图标(CSS 给底色+图)"},
+#endif
+                    // --- 编辑框那一排：光标/边框/底色三种颜色分别证明三件事 ---
+                    // 光标在 x = 框左 + padding-x(12) 处（光标在字符簇 0），y 取框内中线
+                    {40, 594, alg_color{255, 92, 92, 255},   "编辑框·光标(CSS caret-color)"},
+                    {28, 594, alg_color{255, 176, 32, 255},  "编辑框·聚焦边框(CSS :focus)"},
+                    {490, 594, alg_color{110, 74, 46, 255},  "密码框底色(setter 设的)"},
                 };
                 std::printf("[AlGUI] 窗口自检: 客户区 %dx%d\n", cap.width, cap.height);
 
                 // 帧耗时实测：脏区重绘（涟漪按钮约 180x44）应远快于整窗重绘
+                // 先把焦点从编辑框移开：聚焦的编辑框每帧都在闪光标，它的矩形会被并进脏区，
+                // 测出来就不是"一个涟漪按钮"的代价了（脏区会变成两个控件的并集）
+                alg_widget_set_focus(b_keyboard);
                 alg_window_inject_mouse(window, 1, ripple_rect.x + 40.0f, ripple_rect.y + 22.0f);
                 const auto t0 = std::chrono::steady_clock::now();
                 constexpr int kFrames = 30;
@@ -873,9 +1010,19 @@ int main(int argc, char** argv) {
                     ex_nine ? "是" : "否",
                     ex_states ? "是" : "否",
                     hover_state, hover_state == ALG_STATE_HOVER ? "第2格" : "未切换 ✘");
-        const bool extras_ok = extras_registered == 2 && ex_icon != nullptr && ex_nine != nullptr &&
+        const bool extras_ok = extras_registered == 3 && ex_icon != nullptr && ex_nine != nullptr &&
                                ex_states != nullptr && icon_gear != nullptr && btn_skin != nullptr &&
                                btn_states != nullptr && hover_state == ALG_STATE_HOVER;
+        std::printf("[AlGUI] 编辑框: 值=\"%s\", 光标=%d 簇, 长度=%d 簇, 修改=%d 次；"
+                    "密码框值=\"%s\"(%d 簇), 只读框=%s → %s\n",
+                    edit_main != nullptr ? alg_widget_get_text(edit_main) : "(无)",
+                    edit_main != nullptr ? algui_edit_box_caret(edit_main) : -1,
+                    edit_main != nullptr ? algui_edit_box_length(edit_main) : -1,
+                    edit_main != nullptr ? algui_edit_box_edit_count(edit_main) : -1,
+                    edit_password != nullptr ? password_value : "(无)",
+                    edit_password != nullptr ? algui_edit_box_length(edit_password) : -1,
+                    readonly_ok ? "未被改动 ✔" : "被改动了 ✘",
+                    edit_all_ok ? "全部符合 ✔" : "有偏差 ✘");
         std::printf("[AlGUI] 样式属性: 读回 radius=%.1f, 任意态底色=#%02X%02X%02X, 悬停回退=#%02X%02X%02X,\n"
                     "                     选中态=#%02X%02X%02X, 自定义属性 ripple-duration=%.0f, 缺属性缺省值=%s\n"
                     "                     重复写同值 revision %s(%u→%u), 改值后 %s(%u→%u) → %s\n",
@@ -891,7 +1038,7 @@ int main(int argc, char** argv) {
 
         const bool tab_ok = (before_tab != after_tab) && (after_shift_tab == before_tab);
         if (!ok || g_builtin_clicks < 1 || !tab_ok || !ripple_progress_ok || !extras_ok ||
-            !style_ok || !stale_rejected || !type_rejected || window_failed) {
+            !style_ok || !stale_rejected || !type_rejected || !edit_all_ok || window_failed) {
             exit_code = 2;
         }
         if (window_test) std::printf("[AlGUI] 窗口自检%s\n", window_failed ? "失败 ✘" : "通过 ✔");
