@@ -54,6 +54,13 @@ else()
   add_compile_options(-Wall -Wextra)
 endif()
 
+# ---------------------------------------------------------------- vendored
+# krnln::json（header-only，纯标准库依赖）。用 SYSTEM 引入，第三方头的告警不污染自己的 /W4。
+# 只给声明式层用；换实现（自研或别的库）时只动 src/decl/ 的适配层，公共 ABI 不受影响。
+add_library(krnln_json INTERFACE)
+target_include_directories(krnln_json SYSTEM INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/krnln/include)
+
 # ---------------------------------------------------------------- 目标
 if(ALGUI_BUILD_SHARED)
   add_library(algui SHARED ${ALGUI_SOURCES})
@@ -95,6 +102,10 @@ if(ALGUI_BUILD_DEMO)
   target_compile_definitions(algui_demo PRIVATE
     ALGUI_DEMO_ROOT_UTF8="${CMAKE_CURRENT_SOURCE_DIR}/")
 endif()
+
+# vendored JSON 的冒烟测试：证明"拷进来的库"真的能用（版本/数值语义/异常语义都断言一遍）
+add_executable(algui_json_smoke tests/decl/json_smoke.cpp)
+target_link_libraries(algui_json_smoke PRIVATE krnln_json)
 
 # 编译期断言：公共头必须能被纯 C 编译器接受（规则 1 的自动 enforcement）
 add_library(algui_abi_c_check OBJECT tests/abi_c/test_c_header.c)
