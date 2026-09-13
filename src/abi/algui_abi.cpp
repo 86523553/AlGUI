@@ -429,6 +429,11 @@ void ALG_CALL alg_window_inject_key(alg_window* window, alg_key key, int shift) 
     win->inject_key(static_cast<alg::Key>(key), shift != 0);
 }
 
+void* ALG_CALL alg_window_native_handle(alg_window* window) {
+    alg::Window* w = as_window(window);
+    return w == nullptr ? nullptr : w->native_handle();
+}
+
 void ALG_CALL alg_window_inject_tick(alg_window* window, float dt_ms) {
     alg::Window* w = as_window(window);
     if (w != nullptr) w->inject_tick(dt_ms);

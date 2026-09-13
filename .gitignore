@@ -17,4 +17,6 @@ out/
 *.exe
 *.dll
 *.png
+*.bmp
 !docs/**/*.png
+*.bmp

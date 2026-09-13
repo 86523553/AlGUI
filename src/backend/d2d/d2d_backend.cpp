@@ -135,6 +135,7 @@ private:
     ComPtr<ID3D11Texture2D>      texture_;    ///< 渲染目标纹理（窗口/离屏都是它）
     ComPtr<ID3D11Texture2D>      staging_;    ///< 回读用暂存纹理（复用）
     ComPtr<IWICBitmap>           wic_;        ///< 仅离屏：PNG 编码源
+    std::vector<uint8_t>         present_buffer_;   ///< 呈现用：按行打包的连续缓冲
     ComPtr<ID2D1SolidColorBrush> brush_;
     /// 裁剪栈：图层遮罩用的几何要活到 PopLayer，所以自己存一份
     std::vector<ComPtr<ID2D1RoundedRectangleGeometry>> clip_stack_;
@@ -466,11 +467,26 @@ void D2DSurface::end() {
 /// 与 ExDUIR 同思路（它也是"渲染到自己的画布 → BitBlt 到窗口 HDC"，
 /// Wnd_ex.cpp:1753-1791），只是这里用 SetDIBitsToDevice 代替 GDI 互操作取 DC。
 /// 好处：不需要 DXGI 交换链，隐藏窗口也能渲染，也没有 ResizeBuffers/设备丢失那套坑。
+///
+/// 坑：暂存纹理的 RowPitch 会按 256 字节对齐（900*4=3600 实际可能是 4096），
+/// 而 SetDIBitsToDevice 假定 DIB 扫描行**紧密排列**。直接把 mapped.pData 传进去会
+/// 每行错位、累积成横向条纹。所以必须先按行打包成连续缓冲。
 void D2DSurface::present() {
     if (offscreen_ || window_ == nullptr || texture_ == nullptr) return;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (!map_staging(mapped)) return;
+
+    const size_t row_bytes = static_cast<size_t>(width_) * 4u;
+    const size_t needed = row_bytes * static_cast<size_t>(height_);
+    if (present_buffer_.size() < needed) present_buffer_.resize(needed);
+
+    const auto* src = static_cast<const uint8_t*>(mapped.pData);
+    for (int y = 0; y < height_; ++y) {
+        std::memcpy(present_buffer_.data() + static_cast<size_t>(y) * row_bytes,
+                    src + static_cast<size_t>(y) * mapped.RowPitch, row_bytes);
+    }
+    unmap_staging();
 
     HDC hdc = ::GetDC(static_cast<HWND>(window_));
     if (hdc != nullptr) {
@@ -482,11 +498,11 @@ void D2DSurface::present() {
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
         ::SetDIBitsToDevice(hdc, 0, 0, static_cast<UINT>(width_), static_cast<UINT>(height_),
-                            0, 0, 0, static_cast<UINT>(height_), mapped.pData, &bmi,
+                            0, 0, 0, static_cast<UINT>(height_), present_buffer_.data(), &bmi,
                             DIB_RGB_COLORS);
+        ::GdiFlush();
         ::ReleaseDC(static_cast<HWND>(window_), hdc);
     }
-    unmap_staging();
 }
 
 bool D2DSurface::save_png(const std::string& path_utf8) {

@@ -12,8 +12,11 @@
 #include <algui/algui.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <vector>
 
 // 各平台默认字体由 CMake 注入（Windows: Microsoft YaHei UI / Linux: Noto Sans CJK SC）
 #ifndef ALGUI_DEMO_FONT_UTF8
@@ -242,11 +245,135 @@ int32_t ALG_CALL ripple_proc(alg_widget* self, int32_t event,
     }
 }
 
+// ===========================================================================
+//  窗口路径验证：抓窗口客户区像素
+//
+//  教训：之前只验证了"离屏渲染 → PNG"，而 present()（把画面推到窗口）这条路
+//  一次都没测过 —— 结果扫描行间距写错，窗口里全是横向条纹。抓一次窗口像素就能发现。
+// ===========================================================================
+struct WindowCapture {
+    int                  width = 0;
+    int                  height = 0;
+    std::vector<uint8_t> bgra;      // 自上而下，每像素 BGRA
+
+    bool valid() const { return width > 0 && height > 0 && !bgra.empty(); }
+    alg_color at(int x, int y) const {
+        const size_t i = (static_cast<size_t>(y) * static_cast<size_t>(width) +
+                          static_cast<size_t>(x)) * 4u;
+        return alg_color{bgra[i + 2], bgra[i + 1], bgra[i + 0], bgra[i + 3]};
+    }
+};
+
+#if defined(_WIN32)
+WindowCapture capture_window(void* hwnd_ptr) {
+    WindowCapture cap;
+    if (hwnd_ptr == nullptr) return cap;
+    HWND hwnd = static_cast<HWND>(hwnd_ptr);
+
+    RECT rc{};
+    if (!::GetClientRect(hwnd, &rc)) return cap;
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) return cap;
+
+    HDC window_dc = ::GetDC(hwnd);
+    if (window_dc == nullptr) return cap;
+    HDC mem_dc = ::CreateCompatibleDC(window_dc);
+    HBITMAP bitmap = ::CreateCompatibleBitmap(window_dc, w, h);
+    HGDIOBJ old_bitmap = ::SelectObject(mem_dc, bitmap);
+
+    ::BitBlt(mem_dc, 0, 0, w, h, window_dc, 0, 0, SRCCOPY);   // 把窗口内容拷进内存位图
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;                              // 自上而下
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    cap.bgra.assign(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u, 0);
+    const int lines = ::GetDIBits(mem_dc, bitmap, 0, static_cast<UINT>(h),
+                                 cap.bgra.data(), &bmi, DIB_RGB_COLORS);
+
+    ::SelectObject(mem_dc, old_bitmap);
+    ::DeleteObject(bitmap);
+    ::DeleteDC(mem_dc);
+    ::ReleaseDC(hwnd, window_dc);
+
+    if (lines == 0) {
+        cap.bgra.clear();
+        return cap;
+    }
+    cap.width = w;
+    cap.height = h;
+    return cap;
+}
+#else
+WindowCapture capture_window(void*) { return WindowCapture{}; }   // 其他平台走 XWD 外部校验
+#endif
+
+/// 通道差是否在容差内（文字抗锯齿在窗口/离屏两种目标上不同，所以采样点都取背景）
+bool close_enough(alg_color a, alg_color b, int tolerance) {
+    const int dr = static_cast<int>(a.r) - static_cast<int>(b.r);
+    const int dg = static_cast<int>(a.g) - static_cast<int>(b.g);
+    const int db = static_cast<int>(a.b) - static_cast<int>(b.b);
+    return (dr <= tolerance && dr >= -tolerance) &&
+           (dg <= tolerance && dg >= -tolerance) &&
+           (db <= tolerance && db >= -tolerance);
+}
+
+/// 把抓到的窗口画面写成 24 位 BMP（自下而上、BGR）—— 便于人眼复核，不需要编码库依赖
+bool write_bmp(const char* path, const WindowCapture& cap) {
+    if (!cap.valid()) return false;
+
+    const int      row_bytes = cap.width * 3;
+    const int      padding = (4 - (row_bytes % 4)) % 4;
+    const int      stride = row_bytes + padding;
+    const uint32_t pixels = static_cast<uint32_t>(stride) * static_cast<uint32_t>(cap.height);
+    const uint32_t file_size = 54u + pixels;
+
+    std::ofstream file(path, std::ios::binary);
+    if (!file) return false;
+
+    uint8_t header[54] = {};
+    header[0] = 'B';
+    header[1] = 'M';
+    const uint32_t offset = 54;
+    const uint32_t dib_size = 40;
+    const int32_t  width = cap.width;
+    const int32_t  height = cap.height;
+    const uint16_t planes = 1;
+    const uint16_t bpp = 24;
+    std::memcpy(&header[2], &file_size, 4);
+    std::memcpy(&header[10], &offset, 4);
+    std::memcpy(&header[14], &dib_size, 4);
+    std::memcpy(&header[18], &width, 4);
+    std::memcpy(&header[22], &height, 4);
+    std::memcpy(&header[26], &planes, 2);
+    std::memcpy(&header[28], &bpp, 2);
+    std::memcpy(&header[34], &pixels, 4);
+    file.write(reinterpret_cast<const char*>(header), sizeof(header));
+
+    std::vector<uint8_t> row(static_cast<size_t>(stride), 0);
+    for (int y = cap.height - 1; y >= 0; --y) {              // BMP 自下而上
+        for (int x = 0; x < cap.width; ++x) {
+            const size_t src = (static_cast<size_t>(y) * cap.width + static_cast<size_t>(x)) * 4u;
+            row[static_cast<size_t>(x) * 3u + 0u] = cap.bgra[src + 0u];
+            row[static_cast<size_t>(x) * 3u + 1u] = cap.bgra[src + 1u];
+            row[static_cast<size_t>(x) * 3u + 2u] = cap.bgra[src + 2u];
+        }
+        file.write(reinterpret_cast<const char*>(row.data()), stride);
+    }
+    return file.good();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     install_crash_handler();
     const bool self_test = (argc > 1 && std::strcmp(argv[1], "--selftest") == 0);
+    const bool window_test = (argc > 1 && std::strcmp(argv[1], "--window-selftest") == 0);
 
     alg_engine_desc engine_desc{};
     engine_desc.struct_size = sizeof(engine_desc);
@@ -385,7 +512,7 @@ int main(int argc, char** argv) {
     alg_widget_set_text_color(hint, alg_color{128, 134, 148, 255});
 
     int exit_code = 0;
-    if (self_test) {
+    if (self_test || window_test) {
         // 1) 内置按钮：悬停 / 按下（不抬起）
         alg_window_inject_mouse(window, 0, 224.0f + bw * 0.5f, 92.0f + bh * 0.5f);
         alg_window_inject_mouse(window, 1, 420.0f + bw * 0.5f, 92.0f + bh * 0.5f);
@@ -437,6 +564,40 @@ int main(int argc, char** argv) {
 
         const int ok = alg_window_render_to_png(window, output, 0, 0);
 
+        // 窗口路径验证：显示窗口 → WM_PAINT 触发一次完整绘制(含 present) → 抓客户区像素比对
+        int window_failed = 0;
+        if (window_test) {
+            alg_window_show(window);
+#if defined(_WIN32)
+            ::Sleep(200);                     // 等 GDI 把位块传送落地
+#endif
+            const WindowCapture cap = capture_window(alg_window_native_handle(window));
+            if (!cap.valid()) {
+                std::printf("[AlGUI] 窗口自检: 抓取客户区失败（%dx%d）\n", cap.width, cap.height);
+                window_failed = 1;
+            } else {
+                struct Sample { int x; int y; alg_color expect; const char* name; };
+                const Sample samples[] = {
+                    {440, 100, alg_color{44, 76, 128, 255}, "内置按下背景"},
+                    {706, 100, alg_color{46, 134, 96, 255}, "内置选中背景"},
+                    {880, 460, alg_color{32, 33, 36, 255},  "窗口背景"},
+                    {780, 182, alg_color{56, 62, 74, 255},  "自定义控件底色"},
+                };
+                std::printf("[AlGUI] 窗口自检: 客户区 %dx%d\n", cap.width, cap.height);
+                if (write_bmp("algui_window_capture.bmp", cap)) {
+                    std::printf("[AlGUI] 窗口画面已导出 -> algui_window_capture.bmp（供人眼复核）\n");
+                }
+                for (const Sample& s : samples) {
+                    const alg_color got = cap.at(s.x, s.y);
+                    const bool pass = close_enough(got, s.expect, 16);
+                    std::printf("[AlGUI]   采样 %-16s (%3d,%3d) 期望 #%02X%02X%02X 实得 #%02X%02X%02X  %s\n",
+                                s.name, s.x, s.y, s.expect.r, s.expect.g, s.expect.b,
+                                got.r, got.g, got.b, pass ? "OK" : "不符 ✘");
+                    if (!pass) window_failed = 1;
+                }
+            }
+        }
+
         std::printf("[AlGUI] 后端: %s (flags=0x%X)\n", info.name, info.flags);
         std::printf("[AlGUI] 内置按钮: 空格激活=%d, Tab %s -> %s, Shift+Tab 回到 %s\n",
                     builtin_after_space,
@@ -453,9 +614,10 @@ int main(int argc, char** argv) {
 
         const bool tab_ok = (before_tab != after_tab) && (after_shift_tab == before_tab);
         if (!ok || g_builtin_clicks < 1 || !tab_ok || !ripple_progress_ok ||
-            !stale_rejected || !type_rejected) {
+            !stale_rejected || !type_rejected || window_failed) {
             exit_code = 2;
         }
+        if (window_test) std::printf("[AlGUI] 窗口自检%s\n", window_failed ? "失败 ✘" : "通过 ✔");
     } else {
         alg_window_show(window);
         const int rc = alg_run(engine);

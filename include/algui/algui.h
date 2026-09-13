@@ -125,6 +125,8 @@ ALG_API int         ALG_CALL alg_window_render_to_png(alg_window* window, const 
                                                      int32_t width, int32_t height);
 /* 测试钩子：注入鼠标事件，evt: 0=move 1=down 2=up（用于无头自检） */
 ALG_API void        ALG_CALL alg_window_inject_mouse(alg_window* window, int32_t evt, float x, float y);
+/* 平台原生窗口句柄（Windows: HWND；Linux: X11 Window）。仅用于与平台 API 互操作 */
+ALG_API void*       ALG_CALL alg_window_native_handle(alg_window* window);
 
 /* ---- 控件 -------------------------------------------------------------- */
 ALG_API alg_widget* ALG_CALL alg_container_create(alg_widget* parent, const alg_rect* rect);

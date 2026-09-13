@@ -45,6 +45,8 @@ public:
     Engine& engine() const noexcept { return engine_; }
     /// 对外句柄（索引 + 世代 + 类型标签）
     Handle  handle() const noexcept { return handle_; }
+    /// 平台原生窗口句柄（Windows: HWND，Linux: X11 Window）—— 仅用于与平台 API 互操作
+    void*   native_handle() const noexcept { return native_; }
     Widget& root() const noexcept { return *root_; }
     SizeF   client_size() const { return client_; }
     void    invalidate();
