@@ -1,6 +1,6 @@
 # krnln（vendor 进来的第三方头文件）
 
-只 vendored 了两个 header-only 文件，**未做任何修改**：
+只 vendored 了两个 header-only 文件：
 
 | 文件 | 行数 | 来源 |
 |---|---|---|
@@ -13,6 +13,26 @@
 json.hpp    46552 字节
 unlnum.hpp  28613 字节
 ```
+
+## 唯一的改动：`patches/0001-gcc9-float-chars.patch`
+
+`json.hpp` **有一处移植性补丁**（除此之外逐字节等于来源文件）：
+
+> libstdc++ 9（Ubuntu 20.04 自带）**只有整数版** `std::to_chars` / `std::from_chars`，
+> 浮点重载要到 GCC 11（libstdc++ 日期宏 `20210427`）才有。原文件在 `Serializer` 与
+> `as_double()` 里直接用了浮点重载，于是 **GCC 9 下整个 json.hpp 编不过**
+> （MSVC 侧完全正常 —— 这个坑只在 Linux 跨平台回归里才暴露）。
+
+补丁加了一层 `detail::float_to_chars` / `detail::chars_to_float` 薄封装：能用的平台照旧走
+`std::to_chars/from_chars`，否则退回 `snprintf("%.17g")` 与 locale 无关的 `istringstream`。
+行为约束是原文件自己的意图：文本往返无精度损失（`%.17g` 就是 `max_digits10`），解析与 locale 无关。
+
+```bash
+cd third_party/krnln && git apply -p1 patches/0001-gcc9-float-chars.patch
+```
+
+补丁是**可复现**的：生成脚本打完补丁后，会在临时 git 仓库里把补丁应用到原始文件上，
+再与入库文件做逐字节比较（"能打上"和"打出来就是我现在这份"是两件事，都得验）。
 
 ## 为什么 vendor
 
@@ -35,12 +55,23 @@ AlGUI 的声明式层要解析 JSON，但**不想自己写一个 JSON 解析器*
 
 ## 升级方式
 
-直接从 `D:\CODE\krnln\include\krnln\` 覆盖同名文件即可，**不要在本目录里改代码**
-（改了就再也没法干净升级）。确有必要的行为调整请写在 `src/decl/` 的适配层里：
+覆盖同类文件后**重打补丁**：
+
+```bash
+cp /d/CODE/krnln/include/krnln/{json.hpp,unlnum.hpp} third_party/krnln/include/krnln/
+cd third_party/krnln && git apply -p1 patches/0001-gcc9-float-chars.patch
+```
+
+不要直接在本目录里改代码（改了就再也没法干净升级）。确有必要的行为调整请写在
+`src/decl/` 的适配层里：
 
 * 缺键会抛 `json_exception`（`operator[]`、`select`），适配层统一用
   `is_object()` / `contains()` / `exists()` 先探再取，对外只给 `std::optional` 或无异常接口；
-* `json()` 的解析错误也走异常，适配层在边界处捕获并转成错误字符串。
+* 解析错误也走异常，适配层在边界处捕获并转成错误字符串；
+* `dump()` 的对象键序**不稳定**（`unordered_map`），所以 dump 结果不能当指纹用，
+  往返比较必须做结构比较。
 
 编译期处理：include 目录用 `SYSTEM` 引入（`target_include_directories(... SYSTEM ...)`），
 这样 `/W4`、`-Wall -Wextra` 不会被第三方头里的告警污染。
+两平台各有一个冒烟测试（`tests/decl/json_smoke.cpp`，22 项断言）：
+MSVC 与 GCC 都要过 —— 上面那个补丁就是它抓出来的。

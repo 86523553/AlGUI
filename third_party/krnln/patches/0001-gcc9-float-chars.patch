@@ -1,0 +1,99 @@
+AlGUI vendor 补丁 0001：让 krnln/json.hpp 在 GCC 9 / libstdc++ 9 上可编译
+================================================================================
+背景：libstdc++ 9（Ubuntu 20.04 自带）只有**整数**版 std::to_chars / std::from_chars，
+浮点重载到 GCC 11（libstdc++ 日期宏 20210427）才提供。原文件在 Serializer 与
+as_double() 里直接用了浮点重载，于是 GCC 9 下整个 json.hpp 编不过
+（MSVC 侧正常，所以这个坑只在跨平台回归里才暴露）。
+
+做法：加一层 detail::float_to_chars / detail::chars_to_float 薄封装 ——
+能用的平台照旧走 std::to_chars/from_chars，否则退回 snprintf("%.17g") 与
+locale 无关的 istringstream。行为约束：文本往返必须无精度损失（%.17g = max_digits10），
+解析必须与 locale 无关。
+
+应用方式（升级 vendor 文件后重打）：
+    cd third_party/krnln && git apply -p1 patches/0001-gcc9-float-chars.patch
+说明：这是本仓库对 vendor 代码**唯一**的改动，见 third_party/krnln/README.md。
+
+index c9db5cc..93e1a8a 100644
+--- a/include/krnln/json.hpp
++++ b/include/krnln/json.hpp
+@@ -16,10 +16,53 @@
+ #include <limits>
+ #include <iomanip>
+ #include <charconv>   
++#include <cstdio>
++#include <locale>
+ #include "krnln/unlnum.hpp"
+ 
+ namespace krnln {
+ 
++    // ===================== AlGUI vendor 补丁（见 third_party/krnln/README.md）==========
++    // 原因：libstdc++ 9（Ubuntu 20.04 自带）**只有整数版** std::to_chars / std::from_chars，
++    // 浮点重载要到 GCC 11 才有（libstdc++ 日期宏 20210427）。原来在 Serializer 与
++    // as_double() 里直接用浮点重载，导致整个 json.hpp 在 GCC 9 上编不过。
++    // 这里只包一层薄封装：能用的平台照旧走 std::to_chars/from_chars，
++    // 否则退回等价的 snprintf / locale 无关的 istringstream。
++    // 行为约束：文本必须能往返（%.17g 即 max_digits10），解析必须与 locale 无关。
++#if defined(_MSC_VER) || (defined(__GLIBCXX__) && __GLIBCXX__ >= 20210427) || \
++    (defined(_LIBCPP_VERSION) && _LIBCPP_VERSION >= 14000)
++#  define KRLN_HAS_FLOAT_CHARS 1
++#else
++#  define KRLN_HAS_FLOAT_CHARS 0
++#endif
++
++    namespace detail {
++        /// 浮点 → 文本（往返精度）。返回写入长度，0 表示失败
++        inline size_t float_to_chars(char* buf, size_t size, double value) {
++#if KRLN_HAS_FLOAT_CHARS
++            auto [ptr, ec] = std::to_chars(buf, buf + size, value);
++            return ec == std::errc() ? static_cast<size_t>(ptr - buf) : 0;
++#else
++            const int written = std::snprintf(buf, size, "%.17g", value);
++            return written > 0 ? static_cast<size_t>(written) : 0;
++#endif
++        }
++
++        /// 文本 → 浮点（与 locale 无关，必须整段用尽）。失败返回 false
++        inline bool chars_to_float(const char* first, const char* last, double& out) {
++#if KRLN_HAS_FLOAT_CHARS
++            auto [ptr, ec] = std::from_chars(first, last, out);
++            return ec == std::errc() && ptr == last;
++#else
++            std::istringstream stream(std::string(first, last));
++            stream.imbue(std::locale::classic());
++            stream >> out;
++            return !stream.fail() && stream.eof();
++#endif
++        }
++    } // namespace detail
++    // ===================== AlGUI vendor 补丁结束 =====================================
++
+     /// JSON 异常类
+     class json_exception : public std::runtime_error {
+     public:
+@@ -457,9 +500,9 @@ namespace krnln {
+                     double val = j.as_double();
+                     if (std::isfinite(val)) {
+                         char buf[64];
+-                        auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), val);
+-                        if (ec == std::errc()) {
+-                            std::string_view sv(buf, ptr - buf);
++                        const size_t len = detail::float_to_chars(buf, sizeof(buf), val);
++                        if (len > 0) {
++                            std::string_view sv(buf, len);
+                             oss_ << sv;
+                             // 只有当既没有点，也没有 e 时，才补 .0
+                             if (sv.find_first_of(".eE") == std::string_view::npos) {
+@@ -859,10 +902,9 @@ namespace krnln {
+                     return static_cast<double>(arg);
+                 }
+                 else if constexpr (std::is_same_v<T, krnln::unlnum>) {
+-                    double val;
++                    double val = 0.0;
+                     const std::string& s = arg.to_string();
+-                    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), val);
+-                    if (ec != std::errc()) {
++                    if (!detail::chars_to_float(s.data(), s.data() + s.size(), val)) {
+                         throw json_exception("raw_number cannot be represented as double");
+                     }
+                     return val;
