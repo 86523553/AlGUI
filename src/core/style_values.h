@@ -17,6 +17,7 @@
 // ============================================================================
 #pragma once
 
+#include "core/handles.h"
 #include "core/types.h"
 
 #include <cstdint>
@@ -31,7 +32,7 @@ inline constexpr int32_t kAnyState = -1;
 
 class StyleValues {
 public:
-    enum class Kind : uint8_t { Number, Color, String };
+    enum class Kind : uint8_t { Number, Color, String, Image };
 
     struct Entry {
         std::string name;
@@ -40,6 +41,10 @@ public:
         float       number = 0.0f;
         Color       color{};
         std::string text;
+        /// 图像值存的是**句柄**（索引+世代+类型标签），不是指针：
+        /// 这样"值"依然是纯数据，句柄表负责失效校验 —— 图像被销毁后旧值取出来是空，
+        /// 不会变成野指针（ExDUIR 把素材指针塞进组件的 extra 槽，还出现过双重 delete）
+        Handle      image = kInvalidHandle;
     };
 
     // ---- 写入：返回值表示"值真的变了" ----
@@ -48,6 +53,8 @@ public:
     bool set_number(std::string_view name, float value, int32_t state = kAnyState);
     bool set_color(std::string_view name, Color color, int32_t state = kAnyState);
     bool set_string(std::string_view name, std::string_view value, int32_t state = kAnyState);
+    /// 写图像值（句柄）。声明式层把 `background-image: @gear` 解析成图像后写进来
+    bool set_image(std::string_view name, Handle image, int32_t state = kAnyState);
 
     // ---- 读取：先找状态精确项，再退回任意状态项，最后用 fallback ----
     //  注意：**内核不做层叠**。"哪个规则赢"是声明式层的事，这里只有确定的查找顺序：
@@ -59,6 +66,8 @@ public:
     Color            color(std::string_view name, Color fallback, int32_t state = kAnyState) const;
     std::string_view string(std::string_view name, std::string_view fallback,
                             int32_t state = kAnyState) const;
+    /// 取图像句柄；没设过或用的是别的类型就返回 fallback
+    Handle           image(std::string_view name, Handle fallback, int32_t state = kAnyState) const;
 
     /// 把所有状态设成同一个颜色：写 ANY 项**并清掉该属性的按状态项**。
     /// 这不是层叠，而是"这个属性不再分状态"的显式表达 —— 声明式层用得上，手写代码也用得上。

@@ -282,8 +282,11 @@ ALG_API void        ALG_CALL alg_widget_request_frame(alg_widget* widget, float 
 /* 只失效该控件矩形（状态变化时用；由系统合并脏区，避免整窗重绘） */
 ALG_API void        ALG_CALL alg_widget_invalidate(alg_widget* widget);
 
+/* 图像句柄（不透明）。定义在下面的"图像资源"段，这里先声明：样式属性也能存图像 */
+typedef struct alg_image alg_image;
+
 /* ---- 命名样式属性（声明式样式层的落点）---------------------------------
-   控件持有"名字 → 纯值（数/色/串）"的小表，色值可带状态维度。
+   控件持有"名字 → 纯值（数/色/串/图像句柄）"的小表，色值可带状态维度。
    内置控件与扩展控件都按名字读自己的绘制参数，于是样式层不需要认识任何控件的 setter：
    写名字就行。这正是 XCGUI 那套"每个属性硬编码进 80 个函数"要避免的东西。
 
@@ -308,6 +311,9 @@ ALG_API void        ALG_CALL alg_widget_invalidate(alg_widget* widget);
 #define ALG_STYLE_PRESS_OFFSET_X "press-offset-x"
 #define ALG_STYLE_PRESS_OFFSET_Y "press-offset-y"
 #define ALG_STYLE_FONT_SIZE      "font-size"
+/* 图像属性：值可以是图像句柄（下面两个函数），声明式层会把 `background-image: @名字`
+   解析成图像再写进来。支持它的控件：内置按钮暂未使用，extras 的图标/图片按钮用 */
+#define ALG_STYLE_BACKGROUND_IMAGE "background-image"
 
 ALG_API void ALG_CALL alg_widget_set_style_number(alg_widget* widget, const char* name_utf8,
                                                  float value, int32_t state);
@@ -319,6 +325,10 @@ ALG_API void ALG_CALL alg_widget_set_style_color_all(alg_widget* widget, const c
                                                      alg_color color);
 ALG_API void ALG_CALL alg_widget_set_style_string(alg_widget* widget, const char* name_utf8,
                                                  const char* value_utf8, int32_t state);
+/* 图像值：传 nullptr = 清掉该状态上的图像。取回时若句柄已失效（图像被销毁）返回 fallback，
+   不会给出野指针 —— 这是"值只存句柄、不存指针"的直接好处 */
+ALG_API void ALG_CALL alg_widget_set_style_image(alg_widget* widget, const char* name_utf8,
+                                                alg_image* image, int32_t state);
 ALG_API float ALG_CALL alg_widget_style_number(const alg_widget* widget, const char* name_utf8,
                                               float fallback, int32_t state);
 ALG_API alg_color ALG_CALL alg_widget_style_color(const alg_widget* widget, const char* name_utf8,
@@ -327,6 +337,9 @@ ALG_API alg_color ALG_CALL alg_widget_style_color(const alg_widget* widget, cons
 ALG_API const char* ALG_CALL alg_widget_style_string(const alg_widget* widget,
                                                     const char* name_utf8,
                                                     const char* fallback_utf8, int32_t state);
+/* 取图像值；句柄失效（图像已销毁）或该状态没设过 → 返回 fallback（通常是 nullptr） */
+ALG_API alg_image* ALG_CALL alg_widget_style_image(const alg_widget* widget, const char* name_utf8,
+                                                  alg_image* fallback, int32_t state);
 /* 该属性在该状态下**是否被显式设置过**（精确判断，不做"任意状态"回退）。
    声明式层做"先比差异再写"时要用它区分"没设过"和"设成了同一个值"；
    需要回退语义的地方请直接用取值函数 + fallback —— 别用 has 去猜。
@@ -341,7 +354,6 @@ ALG_API void ALG_CALL alg_widget_clear_style(alg_widget* widget);
 ALG_API uint32_t ALG_CALL alg_widget_style_revision(const alg_widget* widget);
 
 /* ---- 图像资源 ---------------------------------------------------------- */
-typedef struct alg_image alg_image;
 
 /* 从文件加载（UTF-8 路径）。Windows/WIC 支持 PNG/JPEG/BMP/GIF；Linux/cairo 自带只有 PNG，
    能力差异用 alg_engine_backend_info 的 ALG_CAP_PNG / ALG_CAP_JPEG 查询 */

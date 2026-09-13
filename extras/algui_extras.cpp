@@ -89,10 +89,19 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
             const float inner_width = body.w - padding_x * 2.0f;
 
             // 图标尺寸
+            // 图标来源：样式里的 background-image 优先，其次 set_icon 设的默认图。
+            // 于是"用样式表换图标"是可用的 —— 图标按钮不需要为此加任何 setter。
+            alg_image* icon = alg_widget_style_image(self, ALG_STYLE_BACKGROUND_IMAGE, nullptr, index);
+            if (icon == nullptr) {
+                icon = alg_widget_style_image(self, ALG_STYLE_BACKGROUND_IMAGE, nullptr,
+                                              ALG_STYLE_ANY_STATE);
+            }
+            if (icon == nullptr) icon = state->icon;
+
             float icon_w = 0.0f;
             float icon_h = 0.0f;
-            if (state->icon != nullptr) {
-                const alg_size image_size = alg_image_size(state->icon);
+            if (icon != nullptr) {
+                const alg_size image_size = alg_image_size(icon);
                 const float side = state->icon_side > 0.0f ? state->icon_side : image_size.h;
                 const float scale = image_size.h > 0.0f ? side / image_size.h : 1.0f;
                 icon_w = image_size.w * scale;
@@ -103,7 +112,7 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
                 (text != nullptr && text[0] != '\0')
                     ? alg_canvas_measure_text(canvas, self, text, inner_width)
                     : alg_size{0.0f, 0.0f};
-            const bool has_icon = state->icon != nullptr && icon_w > 0.0f;
+            const bool has_icon = icon != nullptr && icon_w > 0.0f;
             const bool has_text = text_size.w > 0.0f;
 
             // 先把"图标 + 间隙 + 文本"当成一个整体，量出它的尺寸，再按对齐方式定位
@@ -118,7 +127,7 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
 
                 if (has_icon) {
                     const alg_rect icon_rect{body.x + (body.w - icon_w) * 0.5f, y, icon_w, icon_h};
-                    alg_canvas_draw_image(canvas, state->icon, &icon_rect, 255);
+                    alg_canvas_draw_image(canvas, icon, &icon_rect, 255);
                     y += icon_h + gap;
                 }
                 if (has_text) {
@@ -139,7 +148,7 @@ int32_t ALG_CALL icon_button_proc(alg_widget* self, int32_t event,
 
             if (has_icon) {
                 const alg_rect icon_rect{icon_x, body.y + (body.h - icon_h) * 0.5f, icon_w, icon_h};
-                alg_canvas_draw_image(canvas, state->icon, &icon_rect, 255);
+                alg_canvas_draw_image(canvas, icon, &icon_rect, 255);
             }
             if (has_text) {
                 // 宽度多给 1px：measure 与 draw 的取整差可能把最后一个字挤掉
@@ -202,8 +211,10 @@ int32_t ALG_CALL image_button_proc(alg_widget* self, int32_t event,
             //   每态一图模式（states_in_row == 1）：状态直接选图，缺图才退回正常态图
             // 反例（这次的 bug）：精灵图模式下也走"缺图回退到正常态槽"，回退时把取格索引
             // 一起改成了 0 —— 状态一变悬停反而画回第 1 格。窗口像素断言当场抓到。
-            alg_image* image = state->images[visual];
+            // 图片来源：样式里的 background-image 优先（每态一张），其次是 set_image 设的
+            alg_image* image = alg_widget_style_image(self, ALG_STYLE_BACKGROUND_IMAGE, nullptr, visual);
             int32_t cell = visual;
+            if (image == nullptr) image = state->images[visual];
             if (image == nullptr && cells == 1) {
                 image = state->images[ALG_STATE_NORMAL];
                 cell = ALG_STATE_NORMAL;

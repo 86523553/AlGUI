@@ -120,6 +120,12 @@ Document Document::build(alg_engine* engine, alg_widget* parent, std::string_vie
         return doc;
     }
 
+    // 素材表：doc.assets_ 与 resolver_ 一起建好，后面 apply 时用它解析 @名字
+    doc.assets_ = std::make_unique<AssetTable>(engine);
+    doc.resolver_.resolve = [assets = doc.assets_.get(), &diagnostics = doc.diagnostics_](const std::string& name) {
+        return assets->get(name, diagnostics);
+    };
+
     json root;
     try {
         root = json::parse_from(json_utf8);
@@ -131,6 +137,23 @@ Document Document::build(alg_engine* engine, alg_widget* parent, std::string_vie
     if (!root.is_object()) {
         doc.diagnostics_.add(Diagnostic::Level::Error, 0, 0, "文档根必须是对象");
         return doc;
+    }
+
+    // ---- 素材：{"名字": "路径"}，顺序无关（延迟解码，用到才读盘）----
+    if (has_field(root, "assets")) {
+        const json& assets = root["assets"];
+        if (!assets.is_object()) {
+            doc.diagnostics_.add(Diagnostic::Level::Warning, 0, 0, "assets 必须是对象");
+        } else {
+            for (const auto& [name, value] : assets.as_object()) {
+                if (!value.is_string()) {
+                    doc.diagnostics_.add(Diagnostic::Level::Warning, 0, 0,
+                                         "素材 '" + name + "' 的值必须是路径字符串");
+                    continue;
+                }
+                doc.assets_->define(name, value.as_string());
+            }
+        }
     }
 
     // ---- 样式：字符串或字符串数组，按顺序拼接（后面的覆盖前面的）----
@@ -228,7 +251,7 @@ Document Document::build(alg_engine* engine, alg_widget* parent, std::string_vie
         // 一次算完再写：样式表按特异性层叠 + 内联覆盖（内联优先级最高，对所有状态都赢）
         const StyleSheet::Match element = out.match();
         const ApplyReport sheet_report =
-            apply_style(widget, doc.sheet_, element, &out.inline_declarations);
+            apply_style(widget, doc.sheet_, element, &out.inline_declarations, &doc.resolver_);
         if (sheet_report.unknown_properties > 0) {
             doc.diagnostics_.add(Diagnostic::Level::Warning, 0, 0,
                                  path + ": 有 " + std::to_string(sheet_report.unknown_properties) +
@@ -261,7 +284,7 @@ Document Document::build(alg_engine* engine, alg_widget* parent, std::string_vie
     doc.root_.json_path = "window";
 
     const StyleSheet::Match window_element = doc.root_.match();
-    apply_style(window_root, doc.sheet_, window_element);
+    apply_style(window_root, doc.sheet_, window_element, nullptr, &doc.resolver_);
 
     if (has_field(window, "children")) {
         const json& children = window["children"];
@@ -288,8 +311,8 @@ int Document::reapply_styles(const StyleSheet& sheet) {
     root_.visit([&](Node& node) {
         if (node.widget == nullptr) return;
         // 内联声明一起参与计算（不是"再写一遍"），所以重套样式是幂等的
-        changed += apply_style(node.widget, sheet_, node.match(),
-                               &node.inline_declarations).changed_properties;
+        changed += apply_style(node.widget, sheet_, node.match(), &node.inline_declarations,
+                               &resolver_).changed_properties;
     });
     return changed;
 }

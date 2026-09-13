@@ -37,6 +37,7 @@ set(ALGUI_CORE_SOURCES
 # 因此它整块可以关掉（ALGUI_BUILD_DECL=OFF），关掉后连 krnln::json 都不链接。
 set(ALGUI_DECL_SOURCES
   src/decl/diagnostic.cpp
+  src/decl/assets.cpp
   src/decl/stylesheet.cpp
   src/decl/apply.cpp
   src/decl/document.cpp
@@ -116,6 +117,11 @@ endif()
 if(ALGUI_BUILD_DEMO)
   add_executable(algui_demo demo/main.cpp)
   target_link_libraries(algui_demo PRIVATE algui)
+  # demo 要演示声明式层（src/decl），所以需要 src/ 作为私有 include
+  if(ALGUI_BUILD_DECL)
+    target_include_directories(algui_demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(algui_demo PRIVATE ALGUI_DEMO_HAS_DECL=1)
+  endif()
   # 各平台默认字体不同：Windows 用雅黑，Linux 用 Noto CJK
   target_compile_definitions(algui_demo PRIVATE ALGUI_DEMO_FONT_UTF8="${ALGUI_DEMO_FONT}")
   # 素材目录的绝对路径也编进去（只给 demo 用）。理由：demo 从哪个 cwd 启动都该能找到 assets/ ——

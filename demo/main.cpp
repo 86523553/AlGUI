@@ -13,6 +13,7 @@
 #include <algui/algui.hpp>          // C++ 链式封装（纯 header，可只用 C ABI 而不用它）
 #include <algui/algui_extras.h>     // 扩展控件（图标按钮 / 状态图片按钮），同样只用公共 ABI
 #include <algui/algui_extras.hpp>   // 扩展控件的 C++ 链式封装（可选，header-only）
+#include "decl/document.h"       // 声明式层：JSON 结构 + CSS 式样式
 
 #include <chrono>
 #include <cmath>
@@ -201,7 +202,11 @@ int32_t ALG_CALL ripple_proc(alg_widget* self, int32_t event,
 
         case ALG_WE_TICK: {
             if (!st->active) return 0;
-            st->progress += info->delta / st->duration_ms;
+            // 动画时长也可以由样式给（#ripple { ripple-duration: 600ms }）：
+            // 效果参数不该焊死在控件里，这正是"涟漪不应该是按钮内置"那条意见的落点
+            const float duration = alg_widget_style_number(self, "ripple-duration",
+                                                          st->duration_ms, ALG_STYLE_ANY_STATE);
+            st->progress += info->delta / (duration > 1.0f ? duration : 1.0f);
             if (st->progress >= 1.0f) {
                 st->progress = 0.0f;
                 st->active = 0;
@@ -235,8 +240,24 @@ int32_t ALG_CALL ripple_proc(alg_widget* self, int32_t event,
             const alg_rect b = alg_widget_get_bounds(self);
             const alg_rect body{b.x, b.y, b.w, b.h};
 
-            alg_canvas_fill_round_rect(canvas, &body, st->radius,
-                                       st->active ? st->bg_pressed : st->bg);
+            // 外观全部走命名样式属性，user_data 里的值只当"没写样式时的缺省"。
+            // 于是同一份 demo 代码既能在无样式下自绘，也能被样式表接管外观。
+            const int32_t slot = alg_widget_get_state(self);
+            const alg_color bg_normal =
+                alg_widget_style_color(self, ALG_STYLE_BACKGROUND, st->bg, slot);
+            const alg_color bg_pressed =
+                alg_widget_style_color(self, ALG_STYLE_BACKGROUND, st->bg_pressed,
+                                       ALG_STATE_PRESSED);
+            const alg_color text_color =
+                alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR, st->text_color, slot);
+            const alg_color ripple_color =
+                alg_widget_style_color(self, "ripple-color", st->ripple, ALG_STYLE_ANY_STATE);
+            const float radius =
+                alg_widget_style_number(self, ALG_STYLE_BORDER_RADIUS, st->radius,
+                                        ALG_STYLE_ANY_STATE);
+
+            alg_canvas_fill_round_rect(canvas, &body, radius,
+                                       st->active ? bg_pressed : bg_normal);
 
             if (st->active) {
                 // 尺寸 out_cubic（扩张快收尾缓） + 淡出 in_cubic —— 与 易语言 版同一套思路。
@@ -245,9 +266,9 @@ int32_t ALG_CALL ripple_proc(alg_widget* self, int32_t event,
                 const float t_size = alg_easing_out_cubic(st->progress);
                 const float t_fade = alg_easing_in_cubic(st->progress);
 
-                const float alpha = static_cast<float>(st->ripple.a) * (1.0f - t_fade);
+                const float alpha = static_cast<float>(ripple_color.a) * (1.0f - t_fade);
                 if (alpha >= 1.0f) {
-                    alg_color inner = st->ripple;
+                    alg_color inner = ripple_color;
                     inner.a = static_cast<uint8_t>(alpha > 255.0f ? 255.0f : alpha);
                     alg_color outer = inner;
                     outer.a = 0;                       // 外圈透明 → 软边
@@ -257,15 +278,22 @@ int32_t ALG_CALL ripple_proc(alg_widget* self, int32_t event,
                     const alg_rect circle{b.x + st->x - r, b.y + st->y - r, r * 2.0f, r * 2.0f};
 
                     // 必须裁剪：否则涟漪会画到控件外面
-                    alg_canvas_push_clip_round_rect(canvas, &body, st->radius);
+                    alg_canvas_push_clip_round_rect(canvas, &body, radius);
                     alg_canvas_fill_ellipse_gradient(canvas, &circle, inner, outer);
                     alg_canvas_pop_clip(canvas);
                 }
             }
 
-            alg_canvas_stroke_round_rect(canvas, &body, st->radius,
+            alg_canvas_stroke_round_rect(canvas, &body, radius,
                                         alg_color{120, 170, 240, 160}, 1.0f);
-            alg_canvas_draw_text(canvas, self, st->label, &body, st->text_color,
+            // 文本优先用控件自己的（alg_widget_set_text / JSON 里的 text），
+            // user_data 里那个 label 只当缺省 —— 否则"文档里写了 text 却不显示"，
+            // 这种静默不一致最费时间
+            const char* widget_text = alg_widget_get_text(self);
+            const char* label = (widget_text != nullptr && widget_text[0] != '\0')
+                                    ? widget_text
+                                    : st->label;
+            alg_canvas_draw_text(canvas, self, label, &body, text_color,
                                  ALG_ALIGN_CENTER, ALG_VALIGN_MIDDLE);
             return 1;
         }
@@ -423,9 +451,9 @@ int main(int argc, char** argv) {
 
     alg_window_desc window_desc{};
     window_desc.struct_size = sizeof(window_desc);
-    window_desc.title_utf8 = "AlGUI v0.5 — 命名样式属性（CSS 式样式的落点）";
+    window_desc.title_utf8 = "AlGUI v0.6 — 声明式层：JSON 结构 + CSS 式样式";
     window_desc.width = 900;
-    window_desc.height = 610;
+    window_desc.height = 690;
 
     alg_window* window = alg_window_create(engine, &window_desc);
     if (window == nullptr) {
@@ -446,7 +474,7 @@ int main(int argc, char** argv) {
 
     const alg_rect title_rect{28.0f, 16.0f, 844.0f, 26.0f};
     alg_widget* title = alg_label_create(root, &title_rect,
-                                         "AlGUI v0.4 — 前两排是内置按钮，第三排是【扩展控件】（图片层：九宫格 / 五态图 / 图标）");
+                                         "AlGUI v0.6 — 前四排手写；第五排整排来自 JSON + CSS（含被样式化的涟漪与图标）");
     alg_widget_set_font_size(title, 15.5f);
 
     const alg_rect emoji_rect{28.0f, 46.0f, 844.0f, 24.0f};
@@ -603,7 +631,47 @@ int main(int argc, char** argv) {
     alg_widget_set_style_color(b_styled, "ripple-color", alg_color{255, 255, 255, 150},
                                ALG_STYLE_ANY_STATE);
 
-    const alg_rect status_rect{28.0f, 320.0f, 844.0f, 26.0f};
+    // ---- E) 声明式层：这一排**整排**由 JSON + CSS 生成（结构在 JSON、外观在 CSS）----
+    //  重点看两件事：
+    //    1) 内置按钮与扩展控件（涟漪、图标按钮）用的是同一套"type/id/class + 样式属性"
+    //    2) 涟漪的时长与颜色来自 CSS —— 效果参数没有焊在控件里
+    alg::decl::Document decl_doc;
+    alg_widget* decl_btn = nullptr;
+    alg_widget* decl_ripple = nullptr;
+    alg_widget* decl_icon = nullptr;
+#if defined(ALGUI_DEMO_HAS_DECL)
+    {
+        static const char* decl_json = R"({
+          "assets": { "gear": "assets/icon_gear.png" },
+          "styles": [
+            "button.primary { background-color: #2E6E4E; border-radius: 14px; color: #EAF6EE; }",
+            "button.primary:hover { background-color: #3E8E64; }",
+            "#declRipple { background-color: #3A2E52; border-radius: 20px; color: #F0EAF8; ripple-duration: 600ms; ripple-color: rgba(255, 214, 102, 150); }",
+            "#declIcon { background-color: #1E4A6E; background-image: \"@gear\"; }",
+            "#declRow { }"
+          ],
+          "window": { "children": [
+            { "type": "button", "id": "declBtn", "class": "primary", "text": "JSON 按钮",
+              "rect": [28, 326, 180, 44] },
+            { "type": "ripple_button", "id": "declRipple", "text": "样式化的涟漪",
+              "rect": [224, 326, 180, 44] },
+            { "type": "algui.icon_button", "id": "declIcon", "text": "样式图标",
+              "rect": [420, 326, 180, 44] }
+          ]}
+        })";
+        decl_doc = alg::decl::Document::build(engine, root, decl_json);
+        std::printf("[AlGUI] 声明式层: 构建%s, 节点=%zu, 素材解码=%zu 个, 诊断 %zu 条\n",
+                    decl_doc.ok() ? "成功" : "有错误",
+                    decl_doc.root().count(), decl_doc.decoded_asset_count(),
+                    decl_doc.diagnostics().size());
+        if (!decl_doc.ok()) std::printf("%s", decl_doc.diagnostics().report().c_str());
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("declBtn")) decl_btn = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("declRipple")) decl_ripple = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("declIcon")) decl_icon = node->widget;
+    }
+#endif
+
+    const alg_rect status_rect{28.0f, 384.0f, 844.0f, 26.0f};
     g_status = alg_label_create(root, &status_rect, "尚未交互");
     alg_widget_set_text_color(g_status, alg_color{150, 214, 170, 255});
 
@@ -614,20 +682,21 @@ int main(int argc, char** argv) {
                   (info.flags & ALG_CAP_COLOR_EMOJI) ? "彩色emoji " : "",
                   (info.flags & ALG_CAP_TIMERS) ? "帧调度 " : "",
                   (info.flags & ALG_CAP_DPI_AWARE) ? "DPI感知" : "");
-    const alg_rect backend_rect{28.0f, 348.0f, 844.0f, 24.0f};
+    const alg_rect backend_rect{28.0f, 412.0f, 844.0f, 24.0f};
     g_backend_label = alg_label_create(root, &backend_rect, g_backend_buffer);
     alg_widget_set_font_size(g_backend_label, 13.0f);
     alg_widget_set_text_color(g_backend_label, alg_color{140, 190, 230, 255});
 
-    const alg_rect hint_rect{28.0f, 382.0f, 844.0f, 200.0f};
+    const alg_rect hint_rect{28.0f, 446.0f, 844.0f, 200.0f};
     alg_widget* hint = alg_label_create(root, &hint_rect,
-        "第四排按钮没有任何专属 setter：外观全部由命名样式属性描述（background-color / border-radius /\n"
-        "border-width / border-color / color，状态维度 -1 = 所有状态同色，指定状态则优先）。\n"
-        "这条通道是给声明式样式层准备的 —— CSS 里写 button:hover { background-color: … } 时，\n"
-        "内核需要的是一个「名字 → 纯值」的入口，而不是给每种控件再加一套 setter（XCGUI 为此写了 80 个函数）。\n"
-        "写值相同不会动版本号、也不会重绘：差异判断在内核里做，调用方不必记着手动 InvalidateRect。\n"
-        "自定义属性（如 ripple-duration）内核完全不认识，扩展控件自己认领即可 —— 效果因此可以「用样式写」。\n"
-        "第三排的图片按钮同理：九宫格边距、五态图取格都是它自己读的属性，样式层照样能改。");
+        "第四排靠命名样式属性描述外观（background-color / border-radius / border-width / border-color / color）；\n"
+        "第五排整排来自 JSON + CSS —— 结构写 JSON（type/id/class/rect/children），外观写 CSS，代码没设过一次颜色。\n"
+        "CSS 支持类型 / .class / #id / :hover :pressed :checked :disabled :focus，特异性 id100+class10+伪类10+类型1，同分看顺序；\n"
+        "--变量 + var() 就是换肤入口：Document::reapply_styles(新表) 重算一遍，值没变不重绘（原样重套 = 0 次写入）。\n"
+        "第五排涟漪的 duration 与颜色写在 CSS 里（ripple-duration / ripple-color）—— 效果参数没有焊在控件里；\n"
+        "图标按钮的图来自 CSS 的 background-image: \"@gear\"（素材按名字引用、按路径缓存、缺失会报错而不是静默空白）。\n"
+        "看图：JSON 按钮的中绿来自类选择器，涟漪的紫来自 #id 规则，样式图标的蓝+齿轮来自 CSS 底色与图像属性。\n"
+        "内核只加了一样东西：控件持有一袋命名值（数/色/串/图像句柄），绘制时按名字读 —— 所以扩展控件同样可被样式化。");
     alg_widget_set_font_size(hint, 13.0f);
     alg_widget_set_text_wrap(hint, 1);
     alg_widget_set_text_color(hint, alg_color{128, 134, 148, 255});
@@ -758,6 +827,10 @@ int main(int argc, char** argv) {
                     // --- 命名样式属性：外观全部来自样式，没调过 alg_button_set_theme ---
                     {60, 282, alg_color{75, 58, 110, 255},   "样式驱动底色"},
                     {256, 282, alg_color{192, 138, 46, 255}, "样式·选中态"},
+                    // --- 声明式那一排：颜色全部写在 CSS 里，代码没设过任何一次 ---
+                    {60, 348, alg_color{46, 110, 78, 255},   "JSON按钮(CSS 类选择器)"},
+                    {256, 348, alg_color{58, 46, 82, 255},   "JSON涟漪(CSS 给底色)"},
+                    {440, 348, alg_color{30, 74, 110, 255},  "JSON图标(CSS 给底色+图)"},
                 };
                 std::printf("[AlGUI] 窗口自检: 客户区 %dx%d\n", cap.width, cap.height);
 

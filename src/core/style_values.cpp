@@ -71,6 +71,28 @@ bool StyleValues::set_string(std::string_view name, std::string_view value, int3
     return true;
 }
 
+bool StyleValues::set_image(std::string_view name, Handle image, int32_t state) {
+    if (name.empty()) return false;
+    bool changed = false;
+    Entry& entry = prepare(name, Kind::Image, state, changed);
+    if (!changed && entry.kind == Kind::Image && entry.image == image) return false;
+    entry.image = image;
+    ++revision_;
+    return true;
+}
+
+Handle StyleValues::image(std::string_view name, Handle fallback, int32_t state) const {
+    if (const Entry* exact = find(name, state); exact != nullptr && exact->kind == Kind::Image) {
+        return exact->image;
+    }
+    if (state != kAnyState) {
+        if (const Entry* any = find(name, kAnyState); any != nullptr && any->kind == Kind::Image) {
+            return any->image;
+        }
+    }
+    return fallback;
+}
+
 bool StyleValues::set_color_all(std::string_view name, Color color) {
     if (name.empty()) return false;
 

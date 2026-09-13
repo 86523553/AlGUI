@@ -723,6 +723,30 @@ const char* ALG_CALL alg_widget_style_string(const alg_widget* widget, const cha
     return view.data() == nullptr ? fallback : view.data();
 }
 
+void ALG_CALL alg_widget_set_style_image(alg_widget* widget, const char* name_utf8,
+                                         alg_image* image, int32_t state) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || name_utf8 == nullptr) return;
+    // 图像句柄先过句柄表：类型不对/已销毁就当"清空"，绝不把无效句柄存进样式值
+    alg::ImageResource* res = image != nullptr ? as_image(image) : nullptr;
+    const alg::Handle handle = res != nullptr ? res->handle() : alg::kInvalidHandle;
+    style_write_changed(w, w->style_values().set_image(name_utf8, handle, style_state(state)));
+}
+
+alg_image* ALG_CALL alg_widget_style_image(const alg_widget* widget, const char* name_utf8,
+                                           alg_image* fallback, int32_t state) {
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    if (w == nullptr || name_utf8 == nullptr) return fallback;
+    const alg::Handle handle =
+        w->style_values().image(name_utf8, alg::kInvalidHandle, style_state(state));
+    if (handle == alg::kInvalidHandle) return fallback;
+    // 句柄可能因为图像被销毁而失效 → 查表确认；查不到就给 fallback（这正是存句柄的意义）
+    auto* res = reinterpret_cast<alg::ImageResource*>(
+        alg::image_handles().get(handle, alg::HandleTag::Image));
+    return res != nullptr ? image_handle(res) : fallback;
+}
+
 int ALG_CALL alg_widget_style_has(const alg_widget* widget, const char* name_utf8, int32_t state) {
     const auto* w = reinterpret_cast<const alg::Widget*>(
         alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));

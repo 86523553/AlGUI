@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -12,12 +13,12 @@ namespace {
 
 // 已知属性表只用于**统计与提示**，不用于拦截：内核接受任意名字（自定义属性就是这么用的）。
 // 但属性名拼错必须能被发现 —— XCGUI 的 "image_leav" 会静默不生效，最后没人知道为什么。
-constexpr std::array<const char*, 13> kKnownProperties = {
+constexpr std::array<const char*, 14> kKnownProperties = {
     ALG_STYLE_BACKGROUND,     ALG_STYLE_TEXT_COLOR,     ALG_STYLE_BORDER_COLOR,
     ALG_STYLE_BORDER_RADIUS,  ALG_STYLE_BORDER_WIDTH,  ALG_STYLE_PADDING_X,
     ALG_STYLE_PADDING_Y,      ALG_STYLE_GRADIENT_START, ALG_STYLE_GRADIENT_END,
     ALG_STYLE_GRADIENT_AXIS,  ALG_STYLE_PRESS_OFFSET_X, ALG_STYLE_PRESS_OFFSET_Y,
-    ALG_STYLE_FONT_SIZE,
+    ALG_STYLE_FONT_SIZE,      ALG_STYLE_BACKGROUND_IMAGE,
 };
 
 alg_color to_abi(Color c) noexcept { return alg_color{c.r, c.g, c.b, c.a}; }
@@ -85,25 +86,7 @@ Value current_value(alg_widget* widget, const std::string& name, int32_t state) 
     return out;
 }
 
-bool write_value(alg_widget* widget, const std::string& name, int32_t state, const Value& value) {
-    switch (value.kind) {
-        case Value::Kind::Color:
-            if (state == StyleSheet::kAnyStateSlot) {
-                alg_widget_set_style_color_all(widget, name.c_str(), to_abi(value.color));
-            } else {
-                alg_widget_set_style_color(widget, name.c_str(), to_abi(value.color), state);
-            }
-            return true;
-        case Value::Kind::Number:
-            alg_widget_set_style_number(widget, name.c_str(), value.number, state);
-            return true;
-        case Value::Kind::String:
-            alg_widget_set_style_string(widget, name.c_str(), value.text.c_str(), state);
-            return true;
-        default:
-            return false;
-    }
-}
+
 
 /// 该属性在控件上的现状是否已经等于算出来的结果
 bool already_matches(alg_widget* widget, const std::string& name, const Computed& computed) {
@@ -143,8 +126,68 @@ bool is_known_property(std::string_view name) {
                        [name](const char* known) { return name == known; });
 }
 
+bool is_image_property(std::string_view name) {
+    return name == ALG_STYLE_BACKGROUND_IMAGE;
+}
+
+namespace {
+
+/// 从 `@gear` / `url(gear)` / `url("gear")` 里取出素材名字。取不到返回空串
+std::string asset_name_of(std::string_view text) {
+    std::string value(text);
+    if (!value.empty() && value[0] == '@') return value.substr(1);
+    if (value.rfind("url(", 0) == 0 && value.back() == ')') {
+        std::string inner = value.substr(4, value.size() - 5);
+        while (!inner.empty() && (inner.front() == ' ' || inner.front() == '"' || inner.front() == '\'')) {
+            inner.erase(inner.begin());
+        }
+        while (!inner.empty() && (inner.back() == ' ' || inner.back() == '"' || inner.back() == '\'')) {
+            inner.pop_back();
+        }
+        return inner;
+    }
+    return {};
+}
+
+/// 把一条声明写进控件；返回"值真的变了"。
+/// 图像属性走专门的通道：值先解析成图像句柄 —— 解析不出来就**什么都不写**，
+/// 让控件保留上一张图（悄悄变空白是最难查的那种"样式没生效"）。
+bool write_value(alg_widget* widget, const std::string& name, int32_t state, const Value& value,
+                 ImageResolver* images) {
+    if (is_image_property(name)) {
+        std::string asset = asset_name_of(value.text);
+        if (asset.empty()) return false;                 // 不是 @名字/url() → 交给上层报"写法不对"
+        if (images == nullptr || !images->resolve) return false;
+        alg_image* image = images->resolve(asset);       // 失败时 resolver 已把原因写进 diagnostics
+        if (image == nullptr) return false;
+        const uint32_t before = alg_widget_style_revision(widget);
+        alg_widget_set_style_image(widget, name.c_str(), image, state);
+        return alg_widget_style_revision(widget) != before;
+    }
+
+    switch (value.kind) {
+        case Value::Kind::Color:
+            if (state == StyleSheet::kAnyStateSlot) {
+                alg_widget_set_style_color_all(widget, name.c_str(), to_abi(value.color));
+            } else {
+                alg_widget_set_style_color(widget, name.c_str(), to_abi(value.color), state);
+            }
+            return true;
+        case Value::Kind::Number:
+            alg_widget_set_style_number(widget, name.c_str(), value.number, state);
+            return true;
+        case Value::Kind::String:
+            alg_widget_set_style_string(widget, name.c_str(), value.text.c_str(), state);
+            return true;
+        default:
+            return false;
+    }
+}
+
+} // namespace
+
 ApplyReport apply_declarations(alg_widget* widget, const std::vector<Declaration>& declarations,
-                               int32_t state) {
+                               int32_t state, ImageResolver* images) {
     ApplyReport report;
     if (widget == nullptr) return report;
     for (const Declaration& decl : declarations) {
@@ -154,7 +197,7 @@ ApplyReport apply_declarations(alg_widget* widget, const std::vector<Declaration
             ++report.unknown_properties;
         }
         const uint32_t before = alg_widget_style_revision(widget);
-        write_value(widget, decl.name, state, decl.value);
+        write_value(widget, decl.name, state, decl.value, images);
         if (alg_widget_style_revision(widget) != before) ++report.changed_properties;
     }
     return report;
@@ -162,7 +205,8 @@ ApplyReport apply_declarations(alg_widget* widget, const std::vector<Declaration
 
 ApplyReport apply_style(alg_widget* widget, const StyleSheet& sheet,
                         const StyleSheet::Match& element,
-                        const std::vector<Declaration>* inline_overrides) {
+                        const std::vector<Declaration>* inline_overrides,
+                        ImageResolver* images) {
     ApplyReport report;
     if (widget == nullptr) return report;
 
@@ -206,15 +250,15 @@ ApplyReport apply_style(alg_widget* widget, const StyleSheet& sheet,
 
         alg_widget_reset_style(widget, name.c_str());
         if (values.uniform()) {
-            write_value(widget, name, StyleSheet::kAnyStateSlot, values.base->value);
+            write_value(widget, name, StyleSheet::kAnyStateSlot, values.base->value, images);
         } else {
             // 基态项照写（不写 ANY 清空语义：逐状态写更精确）
             if (values.base != nullptr) {
-                write_value(widget, name, StyleSheet::kAnyStateSlot, values.base->value);
+                write_value(widget, name, StyleSheet::kAnyStateSlot, values.base->value, images);
             }
             for (int32_t state = 0; state < ALG_STATE_COUNT; ++state) {
                 const Declaration* decl = values.effective(state);
-                if (decl != nullptr) write_value(widget, name, state, decl->value);
+                if (decl != nullptr) write_value(widget, name, state, decl->value, images);
             }
         }
         ++report.changed_properties;

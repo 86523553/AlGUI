@@ -16,12 +16,14 @@
 #pragma once
 
 #include "decl/apply.h"
+#include "decl/assets.h"
 #include "decl/diagnostic.h"
 #include "decl/stylesheet.h"
 
 #include <algui/algui.h>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -70,11 +72,21 @@ public:
     /// （内核按值差异决定要不要重绘，所以"白套一遍"不会引起无谓重画）。
     int reapply_styles(const StyleSheet& sheet);
 
+    /// 素材表（文档里 `assets` 段登记的名字 → 文件路径）。
+    /// 换肤/重套样式时要重新解析 `background-image: @名字`，所以它跟文档同寿命
+    AssetTable* assets() noexcept { return assets_.get(); }
+    /// 真正解码过几个文件（自检用：验证"按路径缓存"生效 —— 两个名字指同一文件只解一次）
+    size_t decoded_asset_count() const noexcept {
+        return assets_ != nullptr ? assets_->decoded_paths().size() : 0;
+    }
+
 private:
     alg_engine* engine_ = nullptr;
     Node        root_{};
     StyleSheet  sheet_{};
     Diagnostics diagnostics_;
+    std::unique_ptr<AssetTable> assets_;
+    ImageResolver resolver_{};
 };
 
 } // namespace alg::decl
