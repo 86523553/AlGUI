@@ -2,7 +2,8 @@
 
 > 给下一个会话的我自己：这份文档是**上下文压缩替代品**。先读它，再动代码。
 > 项目根：`F:\dui\AlGUI`（git 仓库）。工作树在写这份文档时是**干净的**，
-> 最后一个提交 `edea7b5`，Windows 与 Linux 两边都验证过（见 §2）。
+> 最后一个提交见 §2 的提交序列；Windows 已全量验证（见 §2），
+> Linux（X11/Cairo）**这一轮没跑过** —— 服务器凭据不在环境里，见 §8 的说明。
 
 ---
 
@@ -23,7 +24,7 @@
 | "最好能完全兼容原版 exdui 的代码只需简单改下 api 名称…不过也不一定" | 不做源码级兼容（会重新引入索引属性/裸句柄/wParam），改为命名对齐 + README 映射表 |
 | 想要 **JSON 声明式 UI + CSS 式样式**，不要二进制资源包 | 已实现（第七章） |
 | "直接引用这个 krnln"（易语言生态的 JSON 库） | 已 vendor，并把三处 MSVC-only 问题修好**写回上游** `D:\CODE\krnln` |
-| "继续增加控件，例如编辑框，可以 xcgui 那种自己实现也可以参考 exduir" | 见 §7：下一步就是它，但先要补字符输入通路 |
+| "继续增加控件，例如编辑框，可以 xcgui 那种自己实现也可以参考 exduir" | 已做：见 §3.4（字符输入通路）与 §3.5（编辑框） |
 
 ---
 
@@ -46,9 +47,10 @@
 include/algui/algui.h          唯一对外头（纯 C）
   ├─ src/abi/algui_abi.cpp     句柄校验 · UTF-8→内核 · 异常兜底（异常绝不穿过 C 边界）
   ├─ src/core/                 Engine(实例) · Window · Widget · TextStore · ImageResource · StyleValues
+  │                            Window 还管：字符输入投给焦点控件 · 焦点进/出事件
   ├─ src/widgets/              container / label / button
   ├─ src/decl/                 【可选层】CSS 式样式表 + JSON 文档 + 素材表
-  ├─ extras/algui_extras.cpp   【扩展控件】图标按钮 · 状态图片按钮（只用公共 ABI）
+  ├─ extras/algui_extras.cpp   【扩展控件】图标按钮 · 状态图片按钮 · 编辑框（只用公共 ABI）
   └─ src/backend/              d2d+win32 | x11_cairo
 third_party/krnln/             vendored JSON（与上游逐字节相同，见 §5）
 ```
@@ -60,28 +62,34 @@ demo 自检照常通过）。
 
 ## 2. 当前状态：已完成 + 已验证
 
-**Windows（MSVC 14.51 / VS18 Insiders，NMake 生成器，`build.cmd Release`）**
+**Windows（MSVC 14.51 / VS18 Insiders，NMake 生成器，`build.cmd Release`）** —— 本轮实测
 
 ```
 algui_json_smoke      exit 0   23 项断言
 algui_decl_test       exit 0   44 项断言
 algui_document_test   exit 0   21 项断言
+algui_edit_box_test   exit 0   55 项断言（含真消息循环 + WM_CHAR 代理对那一段）
 algui_demo --selftest         exit 0
-algui_demo --window-selftest  exit 0   16/16 像素采样通过，脏区重绘 ~0.3 ms/帧
+algui_demo --window-selftest  exit 0   20/20 像素采样通过，脏区重绘 ~0.3 ms/帧
 ```
 
-**Linux（用户服务器，Ubuntu 20.04 / GCC 9）**：由 `tools/dev/linux_build.sh` 一键跑完
+顺带把 `ALGUI_BUILD_DECL=OFF` 也编了一遍并跑通（`build\nodecl`，两种配置都无警告）：
+关掉声明式层时 demo 的第五排与编辑框那一排的配置改走 C++ API，"那个开关真能关"现在是真的。
 
-```
-algui_json_smoke / algui_decl_test / algui_document_test   全过（同一份代码，GCC 门槛）
-无头自检 → algui_selftest.png；png_probe 8 项像素断言全过（与 Windows 颜色一致到 1/255）
-Xvfb 真实窗口：背景色 444,444 命中 + 5 个素材色命中 → X11_WINDOW_PAINTED_OK
-末行 LINUX_BUILD_DONE
-```
+**Linux（用户服务器，Ubuntu 20.04 / GCC 9）**：由 `tools/dev/linux_build.sh` 一键跑完。
+**v0.6 那一轮跑过并全过**（当时是 3 个测试 + 无头 PNG + Xvfb 窗口检查）；
+**v0.7 这一轮没有跑**（服务器凭据不在环境变量里，见 §8），
+所以 `src/backend/x11_cairo/linux_backend.cpp` 的新字符通路只经过人眼审查 —— 下次务必先跑一次。
 
 **提交序列（本轮会话）**
 
 ```
+（v0.7 这一轮）
+a337d42 编辑框（extras）+ 55 项断言测试 + demo 第六排 + 验证工具
+75f1122 内核：字符输入通路（TEXT_INPUT / FOCUS_IN / FOCUS_OUT）+ 编辑键与注入钩子
+（这两个是本轮的代码提交；文档提交就是本文档所在的那一个，哈希会随 amend 变，所以不写）
+（v0.6 这一轮）
+72166d6 docs/HANDOFF.md：会话交接（现状 / 契约 / 真 bug 日志 / 环境命令 / 下一步）
 edea7b5 README：图像样式值 + 素材表 + demo 第五排（JSON+CSS）
 ad954bb 样式属性支持图像 + 素材表；demo 出现整排 JSON+CSS 生成的控件
 2faec0e 声明式层改为真正的可选层（ALGUI_BUILD_DECL）
@@ -141,6 +149,44 @@ XCGUI 是 80 个硬编码 setter）。
 * 扩展控件用**魔数**校验 user_data（把内置按钮句柄传给图标按钮 setter 会被静默拒绝，不写坏内存）。
 * `ALG_WE_INIT` 是必须的：`user_data` 是零初始化原始内存，C++ NSDMI 不会执行。
 
+### 3.4 字符输入通路（v0.7 新加，内核唯一为编辑框加的东西）
+
+一次改动补了三处缺口（原来字符**无处可去**）：
+
+| 位置 | 现在 |
+|---|---|
+| 公共头 | `ALG_WE_TEXT_INPUT` + `alg_widget_event_info.text_utf8`（**追加在结构体末尾**） |
+| core | `Window::handle_text_input()` 把字符投给**焦点控件**（没有焦点就丢弃，不报错） |
+| Win32 | `WM_CHAR`（UTF-16 码元）→ 拼代理对 → UTF-8 → 窗口事件；控制字符在这里被过滤 |
+| X11 | `XLookupString` 取 keysym（已含 Shift/CapsLock）→ 码点 → UTF-8 |
+
+四条语义（写进了 `algui.h` 的注释，动这块之前先读）：
+
+1. **KeyDown 与 TextInput 分工**：KeyDown 只带归一化按键（导航/删除），TextInput 只带字符（插入）。
+   可打印字符**两条都会到**（Win32 = `WM_KEYDOWN`+`WM_CHAR`；X11 = 同一个 `KeyPress`），
+   所以编辑类控件要在 KeyDown 里**认领**控制键（返回非 0），否则空格/回车会落到
+   "空格激活按钮"那套默认逻辑上。Tab 与 Escape 刻意放行。
+2. **事件与按键编号是直接强转的**（`custom_proc_thunk` 里 `static_cast<int32_t>(info.kind)`），
+   所以 `ALG_WE_*` / `ALG_KEY_*` 与 core 枚举必须逐值相等 —— 已加一组 `static_assert` 钉在编译期，
+   新事件**只能追加在末尾**（`algui_abi.cpp` 顶部那一块）。
+3. **`text_utf8` 的生命周期只到回调返回**（后端栈上的缓冲/线程局部 string），控件不许存这个指针。
+4. **焦点进/出也补成了控件级事件**（`ALG_WE_FOCUS_IN/FOCUS_OUT`）：窗口级的 `FocusGained/FocusLost`
+   说的是"窗口被激活"，文本控件要的是"**我**被聚焦"（启停光标闪烁），而且要覆盖
+   鼠标点击 / Tab / `alg_widget_set_focus` 三种来源。`Window::set_focus` 先改 `focused()` 再投事件。
+
+### 3.5 编辑框（`extras/`，内核只有上面那一条通路是新的）
+
+* 值 = 控件自己的 `TextStore`：`alg_widget_get_text` 拿真值，JSON 里的 `text` 天然是初值。
+* 光标按**字符簇**走；`cluster_next/cluster_prev` 是**实用子集**（组合音标/变体选择符/ZWJ/肤色/
+  旗帜/键帽），不是完整 UAX #29 —— 写在 `extras/algui_extras.cpp`，因为目前只有它需要；
+  第二个用户出现时再上移到 core（上移要开 ABI，别为一个控件开）。
+* 密码掩码只在绘制时替换显示串，值始终明文（`algui_edit_box_*` 取回的是明文）。
+* 光标闪烁用 `request_frame`：**聚焦才要帧**，失焦后 tick 返回 0，帧时钟自然停。
+  `caret-blink: 0` = 常亮且不要帧。闪烁期间那一小块会以 60fps 重绘（一次一帧语义下最省的做法）。
+* 属性全部是命名样式属性：`placeholder / placeholder-color / caret-color / caret-blink /
+  password / readonly / max-length`（宏在 `algui_extras.h`，同时登记进了 `decl/apply.cpp` 的
+  已知属性表 —— 否则写对的名字会被报成"不在已知表里"，警告变噪音就没人看了）。
+
 ---
 
 ## 4. 真 bug 日志（这一轮会话踩到的，都值得记）
@@ -166,6 +212,29 @@ XCGUI 是 80 个硬编码 setter）。
    现在优先用控件文本，私有 label 只当缺省。
 8. 早期（上一轮会话，勿重犯）：窗口呈现 `RowPitch` vs DIB 紧密排列 → 满屏横向条纹；
    `CreateBitmapFromWicBitmap` 当渲染目标静默不写回；`ID2D1DeviceContext::SetTarget` 返回 void。
+
+### v0.7（编辑框这一轮）
+
+9. **字符簇"后退"方向写反了**：`cluster_prev` 一开始查的是"**前一个**码点是不是附加字符"，
+   于是肤色修饰漏掉 —— `👍🏽` 退格只删掉肤色、留下 `👍`（正好是要避免的劈半）。
+   正确判据是"**刚退到的这个**码点是不是附加在别人身上"（外加"它前面是不是 ZWJ"）。
+   六种序列各一条断言，当场抓到。
+10. **`alg_window_inject_key` 的范围校验用了"某个中间枚举值"**（`> ALG_KEY_DOWN` 就拒绝）：
+    新加的 Home/End/退格注入进来被当成非法键吃掉。改成用枚举末尾值，
+    并顺手把"事件/按键编号必须两边逐值相等"用 `static_assert` 钉死（这类错位最难查）。
+11. **同一个行为我在单元测试里写对了、在 demo 里写错了**：demo 里写"左移一格再退格"想删掉右边的
+    emoji，实际删的是**左边**那个字符（光标在簇边界上）。值变成 `AlGU😀` 才发现。
+    教训：把行为按"用户直觉怎么写"在 demo 里也写一遍，否则很容易自证正确。
+12. **JSON 里的 CSS 有裸换行**（第二次踩，见第 6 条）—— 换了个文件又犯一次，所以第 6 条不是废话。
+13. `png_probe.py` 在 Windows GBK 控制台打印 `✔` 会抛 `UnicodeEncodeError`，
+    于是"全部通过"也变成退出码 1（它是要写进脚本看退出码的）→ 已在 `__main__` 里把 stdout 切 UTF-8。
+14. 过程坑：**上一个会话留下的 demo 窗口还开着**时 `build.cmd` 会在链接处
+    `LNK1104: 无法打开文件 algui_demo.exe`（exe 被占用）。先 `Stop-Process -Name algui_demo` 再编。
+15. `ALGUI_BUILD_DECL=OFF` **其实从来没编过**：demo 无条件 `#include "decl/document.h"`，
+    关掉声明式层后 demo 直接 C1083（而且 `alg::decl::Document decl_doc;` 也不在 `#if` 里）。
+    README 里"这条开关验证过"的说法是错的。现在 include / 变量 / 声明式那一排的像素采样
+    都按开关走，两种配置都编得过、两个 demo 模式都过（顺带发现：`--window-selftest` 里
+    声明式那一排的采样在 OFF 配置下本来就会失败）。
 
 ### 过程教训（工具/环境）
 
@@ -228,37 +297,32 @@ XCGUI 是 80 个硬编码 setter）。
 
 ## 7. 下一步（按优先级）
 
-### 7.1 编辑框（用户明确点名的下一个控件）
+### 7.1 先跑一次 Linux（上一轮的欠账）
 
-**先补字符输入通路** —— 这是当前的真实缺口，我查过三处：
+v0.7 的 X11 字符通路（`XLookupString` → 码点 → UTF-8）**只经过人眼审查，没编译过**。
+环境变量（`ALGUI_SSH_*`）这一轮不在环境里；拿到凭据后第一件事就是跑 §8 的 Linux 流程，
+重点看三处：`linux_backend.cpp` 能不能编过、`algui_edit_box_test` 的字符簇断言在 GCC 下全过、
+`linux_build.sh` 里新加的编辑框像素探针（光标 `40,594=FF5C5C` / 聚焦边框 `28,594=FFB020` /
+密码框底 `490,594=6E4A2E`）通过。
 
-| 位置 | 现状 |
-|---|---|
-| `src/core/event.h` | 窗口级已有 `EventKind::TextInput`（`text_utf8`），设计时留了位 |
-| `include/algui/algui.h` | **没有** `ALG_WE_TEXT_INPUT`（控件级收不到字符） |
-| `src/backend/win32/win32_platform.cpp` | **没有** `WM_CHAR` 分支 |
-| `src/backend/x11_cairo/linux_backend.cpp` | **没有** `XLookupString`/XIC |
+### 7.2 编辑框的下一步（用户点名的能力已经能用，这些是自然延伸）
 
-步骤：
-1. `ALG_WE_TEXT_INPUT` + `alg_widget_event_info` 追加 `text_utf8` 字段（在结构体末尾加，注明 ABI 变化）；
-   核心里 `WidgetEventKind::TextInput` → 投给焦点控件。
-2. Win32：`WM_CHAR`（UTF-16）→ UTF-8 → 窗口事件 → 焦点控件；X11：`XLookupString` → UTF-8
-   （CJK 需要 IME/XIC，先**明确记为限制**，不假装支持）。
-3. 用最小回显控件验证"字符真的进来了"（把 text 设成收到的字符），再上编辑框本体。
-4. `algui.edit_box`（`extras/`，纯公共 ABI，内核不再动）：
-   值就用控件自己的 `TextStore`（`alg_widget_get_text` 拿到真实值，JSON 的 `text` 天然可用）；
-   光标按**字符簇**移动（不做 XCGUI 那种"一个 `wchar_t` 一个 item"，那是 emoji 被劈半的根因）；
-   退格/删除/左右/Home/End、最大长度、只读、密码掩码（掩码只在绘制时做）、占位文字、
-   闪烁光标（用 `request_frame`，不自己开定时器）；样式属性照旧可被 CSS 改。
+* **选区 + 剪贴板 + 撤销**：选区是光标模型的自然扩展（`anchor` + `caret`），但要用到
+  `Ctrl+C/V/X/A` —— 需要给 `ALG_WE_KEY_DOWN` 补 ctrl（`info->ctrl` 已经有了，只是
+  `alg_window_inject_key` 的注入钩子还没有 ctrl 参数），以及平台剪贴板（Win32 `Clipboard`、
+  X11 `CLIPBOARD` selection）—— 后者是**后端能力**，该进 `Platform` 接口。
+* **X11 输入法（XIC）**：`XOpenIM/XCreateIC` + `XFilterEvent` + `XNSpotLocation`（候选窗位置）——
+  光标矩形已经在 `edit_paint` 里算出来了（`caret_x`/`inner`），把它暴露成一个查询就能用。
+* 多行 + 换行、`Enter` 提交回调、`Tab` 在编辑框内的语义（现在放行给焦点导航）。
 
-### 7.2 其他
+### 7.3 其他
 
 * **文档热重载**：机制只差"监视文件 mtime + `Document::reapply_styles`"。
 * **主题 = 变量表**：加一个 `load_variables()` 入口 + 示例（机制已就绪）。
 * **继续补控件**（都做扩展，不改内核）：CheckButton / RadioButton / Switch / NavButton / ListButton /
   多帧动画按钮 / Tooltip。
-* **v0.6**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
-* 持续项：设备丢失恢复、UIA、多显示器 DPI、IME 候选窗定位、剪贴板与拖放、GDI 互操作呈现。
+* **v0.8**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
+* 持续项：设备丢失恢复、UIA、多显示器 DPI、剪贴板与拖放、GDI 互操作呈现。
 
 ---
 
@@ -267,14 +331,18 @@ XCGUI 是 80 个硬编码 setter）。
 ```powershell
 # Windows 构建（NMake + vswhere 动态定位 VS，build.cmd 必须保持 ASCII + CRLF）
 cd F:\dui\AlGUI; cmd /c build.cmd Release
+# 注意：上一个会话留下的 demo 窗口还开着时会在链接处 LNK1104（exe 被占用）→ 先
+#   Stop-Process -Name algui_demo -Force
 
-# 四个测试 + 两个 demo 自检
+# 五个测试 + 两个 demo 自检（**都在仓库根目录跑**：声明式层的 "@gear" 是按
+# 声明路径相对 cwd 解的，从 build 目录跑会报"素材读不出来"）
 .\build\Release\algui_json_smoke.exe
 .\build\Release\algui_decl_test.exe
 .\build\Release\algui_document_test.exe
+.\build\Release\algui_edit_box_test.exe                # 字符输入通路 + 编辑框（55 项）
 .\build\Release\algui_demo.exe --selftest
-.\build\Release\algui_demo.exe --window-selftest      # 16 采样 + 导出 algui_window_capture.bmp
-python tools\dev\png_probe.py algui_selftest.png 九宫格角:330,210=DC4646 --tolerance 16
+.\build\Release\algui_demo.exe --window-selftest      # 20 采样 + 导出 algui_window_capture.bmp
+python tools\dev\png_probe.py algui_selftest.png 九宫格角:330,210=DC4646 编辑框光标:40,594=FF5C5C
 python tools\dev\make_assets.py                       # 重新生成 assets/*.png（纯 stdlib）
 ```
 
@@ -282,11 +350,12 @@ Linux 验证（服务器，用户提供）：
 
 ```powershell
 # 凭据走环境变量，不落盘：ALGUI_SSH_HOST / ALGUI_SSH_PORT / ALGUI_SSH_USER / ALGUI_SSH_PW
-# 地址 61.164.252.245:12552，root；密码由用户提供（可用 setx ALGUI_SSH_PW 持久化）
+# 地址 61.164.252.245:12552，root；密码由用户提供（记得用 setx ALGUI_SSH_PW 持久化 ——
+# v0.7 这一轮就是因为没有它才没跑成 Linux）
 cd F:\dui\AlGUI
 git archive --format=tar.gz -o F:\dui\_remote\algui_src.tar.gz --prefix=AlGUI/ HEAD
 python tools\dev\remote.py put F:\dui\_remote\algui_src.tar.gz /root/algui_src.tar.gz
-python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && tar xzf /root/algui_src.tar.gz -C /root/algui && bash /root/algui/AlGUI/tools/dev/linux_build.sh /root/algui/AlGUI 2>&1 | grep -v 'time stamp' | tail -35"
+python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && tar xzf /root/algui_src.tar.gz -C /root/algui && bash /root/algui/AlGUI/tools/dev/linux_build.sh /root/algui/AlGUI 2>&1 | grep -v 'time stamp' | tail -40"
 ```
 
 服务器上：cmake 3.16、cairo 1.16、pangocairo 1.44.7、x11 1.6.9、xvfb、CJK/emoji 字体都在；
@@ -306,6 +375,7 @@ python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && t
 | 图像层分层（解码在后端、九宫格在 ABI 层） | §七 前的章节与 §九 |
 | **声明式层**：为什么加命名样式属性、伪类槽、先算完再写、诊断表、样例 | §七（整章） |
 | ABI 设计规则（句柄表/不继承/宏与事件归一/扩展控件/命名不撞车） | §八 |
-| 验证矩阵（四个测试各断言什么） | §九 |
+| **字符输入通路 + 编辑框**（KeyDown/TextInput 分工、焦点事件、字符簇、掩码、限制） | §十一（整章） |
+| 验证矩阵（五个测试各断言什么） | §九 |
 | vendor 出处、授权、三处跨平台修复 | `third_party/krnln/README.md` |
 | 本轮会话的来龙去脉 | 本文档 |

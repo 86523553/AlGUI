@@ -67,13 +67,14 @@
 
 `src/widgets/` 放具体控件（container / label / button），每个控件一个文件，对应 ExDUIR 的 `Class_*.cpp` 习惯。
 
-`extras/` 放**扩展控件**（图标按钮、状态图片按钮）。它跟 `src/core`、`src/backend`、`src/widgets`
+`extras/` 放**扩展控件**（图标按钮、状态图片按钮、编辑框）。它跟 `src/core`、`src/backend`、`src/widgets`
 **没有任何编译依赖**，只 include 公共头两枚（`algui.h` + `algui_extras.h`）：
 
 ```
         ┌──────────────────────────────────────────────┐
         │  extras/algui_extras.cpp                     │  ← 只用公共 C ABI，
-        │  图标按钮 · 状态图片按钮 · 九宫格 · 五态图    │     内核一行不改
+        │  图标按钮 · 状态图片按钮 · 编辑框             │     内核一行不改（编辑框
+        │  （九宫格 · 五态图 · 字符簇光标 · 掩码）      │     只用到 v0.7 新加的字符输入）
         └───────────────────────┬──────────────────────┘
                                 │ alg_widget_class_register / alg_canvas_* / alg_image_*
         ┌───────────────────────▼──────────────────────┐
@@ -131,8 +132,13 @@ cmake -S . -B build\nodecl -DALGUI_BUILD_DECL=OFF -DCMAKE_BUILD_TYPE=Release
 ```
 
 这一条是**验证过**的：关掉后 `src/decl/*` 一个都不编、两个声明式测试目标消失、
-demo 自检照常通过（内核 + 内置控件 + 图像层 + 扩展控件自成一套可用的库）。
+`algui_demo --selftest` 与 `--window-selftest` 都照常通过
+（内核 + 内置控件 + 图像层 + 扩展控件自成一套可用的库）。
 "可选层"如果只写在文档里而从没关掉编过一遍，那就不算可选。
+
+> v0.7 才发现：这条开关其实**从来没真正生效过** —— demo 无条件 `#include "decl/document.h"`，
+> 关掉声明式层后 demo 直接编不过（声明那些变量的代码也没在 `#if` 里）。是"顺手编一遍 OFF 配置"
+> 才暴露的。现在 include 与变量都按开关走，两种配置都编得过、自检都过。
 
 > 踩坑记录：`build.cmd` 必须是 **ASCII-only + CRLF**。cmd.exe 按 OEM 代码页读批处理文件，
 > 中文注释会变乱码、LF-only 换行会被拆行执行（第一次构建就是这么挂的）。
@@ -415,6 +421,7 @@ CSS 写外观。三个控件分别是内置按钮（类选择器给底色）、�
 | 项 | 做法 |
 |---|---|
 | 事件消息 | `Event{kind, 负载}` 单一入口 `on_event()`；平台后端只写"原生消息 → Event"的翻译表，**core 不认识 WM_\*/XEvent** |
+| 事件/键编号 | 控件级事件（`ALG_WE_*`）与归一化按键（`ALG_KEY_*`）是**直接强转**过 C 边界的，所以两边的枚举必须逐值相等 —— 用一组 `static_assert` 钉在编译期，新事件**只能追加在末尾**（中间插一个会把后面所有编号顶掉） |
 | 平台差异 | 编译期只保留 ABI 必需的导出宏/调用约定；其余（GPU、彩色 emoji、帧调度、DPI）变成**运行期可查询的 `Capabilities`**（`alg_engine_backend_info`） |
 | 时钟 | `request_frame(ms)` / `cancel_frame()`：Win32 用 `SetTimer`，X11 用 `select` 超时，语义统一为"一次一帧" |
 
@@ -433,8 +440,8 @@ alg_widget* w = alg_widget_create_ex(root, "ripple_button", &rect);
 MyState* st = alg_widget_user_data(w);
 ```
 
-`proc` 收全部事件（`PAINT` / `POINTER_*` / `KEY_DOWN` / `TICK` / `ACTIVATE` / `INIT` / `DESTROY`），
-绘制走公共 `alg_canvas_*`（填充·圆角·渐变·椭圆·裁剪栈·文本）。
+`proc` 收全部事件（`PAINT` / `POINTER_*` / `KEY_DOWN` / `TEXT_INPUT` / `FOCUS_IN` / `FOCUS_OUT` /
+`TICK` / `ACTIVATE` / `INIT` / `DESTROY`），绘制走公共 `alg_canvas_*`（填充·圆角·渐变·椭圆·裁剪栈·文本）。
 
 **`INIT` 事件是必须的**：`user_data` 是**零初始化的原始内存**，C++ 的默认成员初始化器
 **不会执行**（这是第二个真 bug：演示的涟漪按钮把 `duration_ms` 当 380 用，
@@ -477,18 +484,19 @@ void* state_of(alg_widget* w, uint32_t magic) {
 > 真 bug 日志、两库研究结论、下一步计划与环境命令。README 讲的是"设计与为什么"，
 > HANDOFF 讲的是"现在在哪、接着怎么走"。
 
-### 四个测试程序 + 两个 demo 模式
+### 五个测试程序 + 两个 demo 模式
 
 | 命令 | 断言 | 覆盖什么 |
 |---|---|---|
 | `algui_json_smoke` | 23 项 | vendored krnln::json 能不能用：数值语义（超长整数走 unlnum、高精度小数不丢）、异常语义、键序 = 插入序 |
 | `algui_decl_test` | 44 项 | 样式表：选择器、特异性、同分顺序、伪类槽、变量（先用后定义 / fallback / 缺失报错）、颜色与单位、以及"不支持的必须报出来" |
 | `algui_document_test` | 21 项 | 声明式层端到端：JSON → 控件树 → 样式；内联优先级、换肤幂等、看不懂就报错 |
+| `algui_edit_box_test` | 55 项 | **字符输入通路 + 编辑框**：字符只进焦点控件、焦点事件、字符簇光标（组合音标/ZWJ/肤色/旗帜/emoji）、退格删除、Home/End、最大长度按簇截断、只读、密码掩码不破坏真值、闪烁相位、JSON+CSS 直接配好编辑框；Windows 上还跑一次**真消息循环 + `WM_CHAR`（含代理对）** |
 | `algui_demo --selftest` | 退出码 | 完整链路：ABI → 控件树 → 命中测试 → 状态裁决 → 调色板 → 图片解码/九宫格 → 文本排版 → 绘制 → 回读 → PNG |
-| `algui_demo --window-selftest` | 16 采样 | **窗口路径**：自己开窗、抓客户区像素、逐点比对 |
+| `algui_demo --window-selftest` | 20 采样 | **窗口路径**：自己开窗、抓客户区像素、逐点比对（含编辑框的光标/聚焦边框/底色） |
 
-前两个测试在 Linux 侧也跑（`tools/dev/linux_build.sh`）：
-**同一份 vendor 代码与同一份解析器必须在 MSVC 与 GCC 下都过**。
+前四个测试在 Linux 侧也跑（`tools/dev/linux_build.sh`）：
+**同一份 vendor 代码、同一份解析器、同一份字符簇实现必须在 MSVC 与 GCC 下都过**。
 这条规矩第一次生效就抓出了 `json.hpp` 只能在 MSVC 下编译
 （详见 `third_party/krnln/README.md`）—— 不是推测出来的问题，是真编不过。
 
@@ -500,12 +508,12 @@ build\Release\algui_demo.exe --selftest
 
 它做四件事并输出 `algui_selftest.png`：
 
-1. 建引擎 → 建窗口 → 建控件树（内置按钮 + 自定义控件 + 扩展控件 + 素材加载）
-2. 注入鼠标（悬停/按下）与按键（空格激活、Tab/Shift+Tab 导航）；把鼠标移到"状态图片按钮"上验证取格切换
+1. 建引擎 → 建窗口 → 建控件树（内置按钮 + 自定义控件 + 扩展控件 + 编辑框 + 素材加载）
+2. 注入鼠标（悬停/按下）、按键（空格激活、Tab/Shift+Tab 导航）、**字符输入**（中文/emoji 进编辑框、退格删掉整个字符簇）；把鼠标移到"状态图片按钮"上验证取格切换
 3. 把控件树离屏渲染成位图
 4. 编码成 PNG，退出码 0 表示成功（素材缺失会显式失败，不会静默跳过）
 
-这条路径覆盖了全部关键链路：**ABI → 控件树 → 命中测试 → 状态裁决 → 主题调色板 → 渐变/圆角/边框 → 图片解码/九宫格 → UTF-8 文本 → DWrite/Pango 排版 → D2D/Cairo 绘制 → 回读 → PNG**。
+这条路径覆盖了全部关键链路：**ABI → 控件树 → 命中测试 → 状态裁决 → 主题调色板 → 渐变/圆角/边框 → 图片解码/九宫格 → UTF-8 文本 → 字符输入 → DWrite/Pango 排版 → D2D/Cairo 绘制 → 回读 → PNG**。
 
 ### 窗口路径也必须自测：`--window-selftest`
 
@@ -515,7 +523,7 @@ build\Release\algui_demo.exe --window-selftest
 
 它**自己开窗 → 自己抓窗口客户区像素 → 自己关窗**，并做两件事：
 
-1. 在 11 个已知位置采样，与主题期望值比对（容差 16）
+1. 在 20 个已知位置采样，与主题期望值比对（容差 16）
 2. 把抓到的窗口画面导出成 `algui_window_capture.bmp` 供人眼复核
 
 ```
@@ -526,10 +534,13 @@ build\Release\algui_demo.exe --window-selftest
 [AlGUI]   采样 九宫格·左上角(红,不缩放) (330,210) 期望 #DC4646 实得 #DC4646  OK
 [AlGUI]   采样 九宫格·左边(黄,单向) (332,226) 期望 #E6DC50 实得 #E6DC50  OK
 [AlGUI]   采样 九宫格·中心(蓝,双向) (350,226) 期望 #3C6EC8 实得 #3C6EC8  OK
-[AlGUI]   采样 五态图·正常格 (540,226) 期望 #3E66A8 实得 #3E66A8  OK
-[AlGUI]   采样 五态图·悬停格 (740,226) 期望 #507CC6 实得 #507CC6  OK
+[AlGUI]   采样 五态图·正常格 (540,226) 期望 #2878C4 实得 #2878C4  OK
+[AlGUI]   采样 五态图·悬停格 (740,226) 期望 #4C98E2 实得 #4C98E2  OK
 [AlGUI]   采样 图标按钮底色(setter 设的) ( 40,226) 期望 #60529C 实得 #60529C  OK
 [AlGUI]   采样 图标按钮(上排,大圆角) (236,214) 期望 #464A56 实得 #464A56  OK
+[AlGUI]   采样 编辑框·光标(CSS caret-color) ( 40,594) 期望 #FF5C5C 实得 #FF5C5C  OK
+[AlGUI]   采样 编辑框·聚焦边框(CSS :focus) ( 28,594) 期望 #FFB020 实得 #FFB020  OK
+[AlGUI]   采样 密码框底色(setter 设的) (490,594) 期望 #6E4A2E 实得 #6E4A2E  OK
 ```
 
 九宫格的三个采样点分工明确：**角必须 1:1 不被拉扁（红）、边只单向拉伸（黄）、中心双向拉伸（蓝）**。
@@ -756,12 +767,108 @@ X11 的 `X.h` 里 `#define None 0L`，于是 C++ 的 `Key::None` 在 Linux 侧�
   DWrite 的 layout 缓存键里带 `revision`，所以 `set_text` 之后自然失效，不需要手动打脏标记。
 * 严格性：非法 UTF-8 序列 → U+FFFD，**不截断后续内容**；拒绝过长编码、代理区码点、>U+10FFFF。
 * 编码统一：Win32 输入（`WM_CHAR`/IME）本身是 UTF-16，进内核前转成 UTF-8，保证内核只有一种编码。
+  一条 `WM_CHAR` 是一个 **UTF-16 码元**，所以 BMP 之外的字符会连续来两条（高低代理）——
+  后端把它们拼回一个码点再转 UTF-8，绝不把半个代理对交给内核。
 * 字符簇：文本排版全部交给 DirectWrite（命中测试用 `HitTestTextPosition` 的 `isTrailingHit`/`isInside` 语义），
   **不做** XCGUI 那种「一个 `wchar_t` 一个 item」的模型 —— 那是 emoji 被劈成两半的根因。
+  编辑光标也一样按字符簇走（组合音标 / 变体选择符 / ZWJ 连字 / 肤色修饰 / 区域指示符 / 键帽），
+  实现在扩展层（`extras/algui_extras.cpp`），见第十一章。
 
 ---
 
-## 十一、Roadmap
+## 十一、字符输入通路与编辑框
+
+v0.6 之前这套库能画按钮、能画图、能被 CSS 换肤，但**键盘敲进去的字符没有地方可去**：
+窗口级事件里有 `EventKind::TextInput` 的位置，控件级没有，两个后端也都没实现。
+编辑框是第一个"需要字符"的控件，所以先补通路、再写控件。
+
+### 三个缺口（都在一条链路上）
+
+| 位置 | v0.6 的现状 | v0.7 |
+|---|---|---|
+| `include/algui/algui.h` | 没有 `ALG_WE_TEXT_INPUT`，控件收不到字符 | 新增事件 + `alg_widget_event_info.text_utf8`（**追加在结构体末尾**） |
+| `src/backend/win32/` | 没有 `WM_CHAR` 分支 | `WM_CHAR`（UTF-16 码元）→ 拼代理对 → UTF-8 → 窗口事件 → 焦点控件 |
+| `src/backend/x11_cairo/` | 没有字符输入（`XLookupKeysym` 只映射功能键） | `XLookupString` 取 keysym（已含 Shift/CapsLock）→ 码点 → UTF-8 |
+| `src/core/` | `EventKind::TextInput` 投给**窗口**，窗口只 `break` 掉 | `Window::handle_text_input()` → 焦点控件 |
+
+### KeyDown 与 TextInput 的分工（这是两个库都没分清的那条线）
+
+```
+KeyDown    : 只带归一化按键（方向/退格/Delete/Home/End/Tab/回车/空格…）→ 导航与删除
+TextInput  : 只带字符                                                → 插入
+```
+
+可打印字符**两条都会到**（Win32 是 `WM_KEYDOWN` + `WM_CHAR`，X11 是同一个 `KeyPress` 既映射键又产出字符），
+所以约定是：编辑类控件在 `KEY_DOWN` 里**认领**控制键（返回非 0 = 已处理）并在 `TEXT_INPUT` 里插入。
+
+* 空格/回车必须被编辑框认领，否则会落到窗口的默认逻辑上（那是给按钮准备的"空格激活"）；
+* Tab **刻意放行**（返回 0）→ 焦点导航照常工作；
+* Escape 也放行 → 焦点被清空，用户有路退出编辑；
+* Win32 侧控制字符（`\b`、`\r`、`\t`、`\x1b`）在 `WM_CHAR` 分支被过滤掉，绝不进文本。
+
+### 焦点进出也补了控件级事件
+
+窗口级早就有 `FocusGained/FocusLost`，但那说的是"窗口被激活了"。文本控件要的是"**我**被聚焦了"
+（光标该开始闪、该停止闪），而且必须覆盖所有聚焦来源：鼠标点击、Tab、`alg_widget_set_focus`。
+所以加了 `ALG_WE_FOCUS_IN` / `ALG_WE_FOCUS_OUT`（对应 ExDUIR 的 `WM_SETFOCUS/KILLFOCUS` 投给对象过程、
+XCGUI 的 `XE_FOCUS/XE_KILLFOCUS`），投递前先把 `focused()` 改好 —— 控件在事件里查到的必定是新状态。
+
+### 编辑框（`extras/`，依然只用公共 ABI）
+
+```c
+alg_widget* box = alg_widget_create_ex(root, "algui.edit_box", &rect);
+algui_edit_box_set_placeholder(box, "点这里输入…");
+algui_edit_box_set_max_length(box, 16);
+algui_edit_box_focus(box);            /* 光标开始闪 */
+/* 值就是控件文本：JSON 里的 "text" 天然是初值，不需要另一套 get/set_value */
+```
+
+| 设计点 | 做法 | 对照两库 |
+|---|---|---|
+| 光标单位 | **字符簇**（组合音标 / 变体选择符 / ZWJ 连字 / 肤色修饰 / 旗帜 / 键帽） | XCGUI 的 edit 以 `wchar_t` 为单位，emoji 会被劈半 |
+| 值的存放 | 控件自己的 `TextStore`，`alg_widget_get_text` 拿真值 | XCGUI 是 `SetText/GetText` 两套并存，还分宽窄字符版 |
+| 密码掩码 | **只在绘制时**替换显示串，值始终是明文 | 很多自绘控件把掩码写回值，取回密码时拿到一串圆点 |
+| 字符簇实现 | 在扩展层（`extras/`）自己实现，不往内核加 ABI | —— 需要它的只有编辑框；第二个用户出现时才上移 |
+| 闪烁光标 | 用内核的帧调度 `request_frame`，**不聚焦时一帧都不要** | 控件自己开定时器（内核的帧调度本来就在那儿，不必再造一个） |
+| 外观/行为 | 全部走**命名样式属性**：`background-color`/`color`/`border-*`/`padding-*` 之外，还有 `placeholder`/`placeholder-color`/`caret-color`/`caret-blink`/`password`/`readonly`/`max-length` | 每一种属性都要给样式层加映射代码（XCGUI 是 80 个硬编码 setter） |
+
+因为属性就是名字，编辑框**不需要声明式层加任何一行**：
+
+```css
+#declEdit { background-color: #262A33; padding-x: 12px; caret-color: #FF5C5C;
+            max-length: 16; placeholder: "点这里输入…"; }
+#declEdit:focus { border-color: #FFB020; }
+```
+
+```json
+{ "type": "algui.edit_box", "id": "declEdit", "text": "", "rect": [28, 574, 280, 40] }
+```
+
+### 这一章踩到的真 bug（都留着记录）
+
+1. **字符簇后退写反了方向**：`cluster_prev` 一开始判断"前一个码点是不是附加字符"，
+   于是肤色修饰漏了 —— `👍🏽` 退格只删掉肤色、留下 `👍`，正好是要避免的劈半。
+   正确判据是"刚退到的**这个**码点是不是附加在别人身上"。测试里六种序列各一条断言，当场抓到。
+2. **`alg_window_inject_key` 的范围校验写的是"最后一个已知键"**（`> ALG_KEY_DOWN` 就拒绝），
+   新加的 Home/End/退格注入进来会被当成非法值吃掉 —— 改成用枚举末尾值，并在 ABI 层加了一组
+   `static_assert` 把"事件/按键编号必须两边逐值相等"钉在编译期。
+3. **JSON 里的 CSS 不能有裸换行**（第二次踩）：解析器（正确地）报 `Unescaped control character`。
+4. **"左移一格再退格"不会删掉右边那个字符**：光标在簇边界上，退格删的是**左边**那个簇。
+   我第一版 demo 就是这么写的，值变成 `AlGU😀` 才反应过来 —— 单元测试里是"末尾直接退格"，
+   断言写对了，demo 写错了。**同一个行为要有一处按用户直觉写出来，否则很容易自证正确。**
+
+### 明确的限制（写下来，不假装支持）
+
+* **X11 没有输入法**：没有 XIC/`XOpenIM`，所以中文/日文等需要 IME 的输入拿不到候选窗与 preedit
+  （键位到字符的映射是有的：ASCII + X11 Unicode 键区，含拉丁扩展与直接键入的 CJK）。
+  Windows 侧靠 `WM_CHAR`，输入法文本是系统给的，已经能用。
+* 编辑框是**单行**的：没有选区、剪贴板、撤销、多行换行；`Enter` 不换行。
+* 光标闪烁期间会以 60fps 的帧时钟重绘自己那一小块（"一次一帧"语义下这是最省的做法）；
+  不想付这个代价就写 `caret-blink: 0` —— 常亮，且一帧都不要。
+
+---
+
+## 十二、Roadmap
 
 | 版本 | 内容 |
 |---|---|
@@ -769,7 +876,9 @@ X11 的 `X.h` 里 `#define None 0L`，于是 C++ 的 `Key::None` 在 Linux 侧�
 | ~~v0.4~~ ✅ | **首批扩展控件**：图标按钮（左/右/上）、状态图片按钮（每态一图 / 五态横排 + 九宫格） |
 | ~~v0.5~~ ✅ | **声明式层地基**：内核命名样式属性（值变才重绘）+ CSS 式样式表（选择器/特异性/变量/伪类）+ JSON 文档加载 + 换肤重算（幂等） |
 | ~~v0.5~~ ✅ | **素材引用**（`background-image: "@gear"`，样式值支持图像句柄）、**demo 第五排整排来自 JSON+CSS**（含被样式驱动时长/颜色的涟漪） |
-| v0.5 | 文档热重载（改 JSON/CSS 立刻生效）；主题即变量表（机制已就绪，差一个 `load_variables()` 入口与示例） |
-| v0.6 | 继续补控件（都作为扩展，不改内核）：CheckButton / RadioButton / Switch / NavButton / ListButton、多帧动画按钮、Tooltip |
-| v0.6 | ExDUIR 兼容层 `exdui_compat.h`（常用调用映射；不模拟索引式属性语义） |
-| 持续 | 设备丢失恢复、UIA 无障碍、多显示器 DPI、IME 候选窗定位、剪贴板与拖放、GDI 互操作呈现（省掉 GPU→CPU 回读，ExDUIR 的做法） |
+| ~~v0.7~~ ✅ | **字符输入通路 + 编辑框**：控件级 `TEXT_INPUT` / `FOCUS_IN` / `FOCUS_OUT` 事件、Win32 `WM_CHAR`（代理对拼接）、X11 keysym→码点、扩展控件编辑框（字符簇光标 / 掩码 / 占位 / 只读 / 最大长度 / 闪烁光标 / 全部可被 CSS 配置） |
+| v0.7 | 编辑框的选区 + 剪贴板 + 撤销；X11 侧 XIC 输入法（候选窗定位需要光标矩形，编辑框已经算出来了） |
+| v0.7 | 文档热重载（改 JSON/CSS 立刻生效）；主题即变量表（机制已就绪，差一个 `load_variables()` 入口与示例） |
+| v0.8 | 继续补控件（都作为扩展，不改内核）：CheckButton / RadioButton / Switch / NavButton / ListButton、多帧动画按钮、Tooltip |
+| v0.8 | ExDUIR 兼容层 `exdui_compat.h`（常用调用映射；不模拟索引式属性语义） |
+| 持续 | 设备丢失恢复、UIA 无障碍、多显示器 DPI、剪贴板与拖放、GDI 互操作呈现（省掉 GPU→CPU 回读，ExDUIR 的做法） |
