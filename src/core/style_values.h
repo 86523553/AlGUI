@@ -67,6 +67,11 @@ public:
     /// 清空（返回是否有东西被清掉）
     bool clear();
 
+    /// 删除某个属性的**所有**状态项（返回是否删掉了东西）。
+    /// 换肤时要用：新样式表里没有的规则，必须让旧值消失 ——
+    /// 否则"上一套主题的 hover 色"会残留在控件上（ExDUIR 用"改主题就重建控件"绕开这个问题）
+    bool reset(std::string_view name);
+
     size_t     size() const noexcept { return entries_.size(); }
     uint32_t   revision() const noexcept { return revision_; }
     const std::vector<Entry>& entries() const noexcept { return entries_; }

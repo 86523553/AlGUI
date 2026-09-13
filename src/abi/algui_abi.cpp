@@ -723,6 +723,19 @@ const char* ALG_CALL alg_widget_style_string(const alg_widget* widget, const cha
     return view.data() == nullptr ? fallback : view.data();
 }
 
+int ALG_CALL alg_widget_style_has(const alg_widget* widget, const char* name_utf8, int32_t state) {
+    const auto* w = reinterpret_cast<const alg::Widget*>(
+        alg::widget_handles().get(reinterpret_cast<alg::Handle>(widget), alg::HandleTag::Widget));
+    if (w == nullptr || name_utf8 == nullptr) return 0;
+    return w->style_values().has(name_utf8, style_state(state)) ? 1 : 0;
+}
+
+void ALG_CALL alg_widget_reset_style(alg_widget* widget, const char* name_utf8) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || name_utf8 == nullptr) return;
+    style_write_changed(w, w->style_values().reset(name_utf8));
+}
+
 void ALG_CALL alg_widget_clear_style(alg_widget* widget) {
     alg::Widget* w = as_widget(widget);
     if (w == nullptr) return;

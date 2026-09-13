@@ -14,8 +14,15 @@ echo "=== build ==="
 cmake --build "$BUILD_DIR" -j"$(nproc)"
 
 echo "=== vendored krnln::json 冒烟测试 ==="
-# 同一份 vendor 代码必须在两个编译器（MSVC / GCC）下都过 —— 这是"拷来的库"的基本门槛
+# 同一份 vendor 代码必须在两个编译器（MSVC / GCC）下都过 —— 这是"拷来的库"的基本门槛。
+# 第一轮 Linux 回归就是靠它抓出 json.hpp 只能在 MSVC 下编译（浮点 from_chars / 不完整类型）
 "$BUILD_DIR/algui_json_smoke"
+
+echo "=== 样式表解析与层叠断言 ==="
+"$BUILD_DIR/algui_decl_test"
+
+echo "=== 声明式层端到端（JSON → 控件树 → 样式） ==="
+"$BUILD_DIR/algui_document_test"
 
 echo "=== 无头自检（离屏 → PNG，无需 DISPLAY） ==="
 cd "$BUILD_DIR"

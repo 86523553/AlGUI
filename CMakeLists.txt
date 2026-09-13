@@ -26,7 +26,10 @@ set(ALGUI_CORE_SOURCES
   src/abi/algui_abi.cpp
   # 声明式层（可选模块）：CSS 式样式表解析 + 层叠求值。
   # 它跟扩展控件一样只用公共 ABI 与 core 的纯数据类型，不认识任何具体控件的 setter。
+  src/decl/diagnostic.cpp
   src/decl/stylesheet.cpp
+  src/decl/apply.cpp
+  src/decl/document.cpp
   # 扩展控件：只用公共 C ABI 实现，放在内核之外。
   # 它跟 src/core、src/backend 没有任何编译依赖 —— 只有 include/algui 的两个头。
   extras/algui_extras.cpp
@@ -77,6 +80,8 @@ endif()
 target_include_directories(algui
   PUBLIC  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+# 声明式层的 JSON 走 vendored krnln（SYSTEM 引入，第三方头的告警不污染 /W4）
+target_link_libraries(algui PRIVATE krnln_json)
 
 if(WIN32)
   # 后端所需系统库；换平台时这里换分支即可，公共 ABI 不变
@@ -115,6 +120,11 @@ target_link_libraries(algui_json_smoke PRIVATE krnln_json)
 add_executable(algui_decl_test tests/decl/stylesheet_test.cpp)
 target_include_directories(algui_decl_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(algui_decl_test PRIVATE algui)
+
+# 声明式层端到端：JSON 文档 → 控件树 → 样式套用（含换肤与"看不懂就报出来"）
+add_executable(algui_document_test tests/decl/document_test.cpp)
+target_include_directories(algui_document_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_document_test PRIVATE algui)
 
 # 编译期断言：公共头必须能被纯 C 编译器接受（规则 1 的自动 enforcement）
 add_library(algui_abi_c_check OBJECT tests/abi_c/test_c_header.c)

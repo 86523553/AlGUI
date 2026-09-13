@@ -99,7 +99,7 @@ bool parse_number(std::string_view text, float& out) {
 // ---------------------------------------------------------------------------
 class Parser {
 public:
-    Parser(std::string_view src, std::vector<Diagnostic>& diags)
+    Parser(std::string_view src, Diagnostics& diags)
         : src_(src), diags_(diags) {}
 
     void parse() {
@@ -531,7 +531,7 @@ public:
 
 private:
     std::string_view src_;
-    std::vector<Diagnostic>& diags_;
+    Diagnostics& diags_;
     size_t pos_ = 0;
     int    line_ = 1;
     int    col_ = 1;
@@ -634,27 +634,9 @@ StyleSheet StyleSheet::parse(std::string_view css) {
     return sheet;
 }
 
-size_t StyleSheet::error_count() const noexcept {
-    size_t count = 0;
-    for (const Diagnostic& d : diagnostics_) {
-        if (d.level == Diagnostic::Level::Error) ++count;
-    }
-    return count;
-}
+size_t StyleSheet::error_count() const noexcept { return diagnostics_.error_count(); }
 
-std::string StyleSheet::report() const {
-    std::string out;
-    for (const Diagnostic& d : diagnostics_) {
-        char head[64];
-        std::snprintf(head, sizeof(head), "%s %d:%d ",
-                      d.level == Diagnostic::Level::Error ? "[错误]" : "[警告]",
-                      d.line, d.column);
-        out += head;
-        out += d.message;
-        out += "\n";
-    }
-    return out;
-}
+std::string StyleSheet::report() const { return diagnostics_.report(); }
 
 std::vector<const Declaration*> StyleSheet::resolve(const Match& element, int32_t state) const {
     struct Hit {

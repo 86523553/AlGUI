@@ -327,6 +327,15 @@ ALG_API alg_color ALG_CALL alg_widget_style_color(const alg_widget* widget, cons
 ALG_API const char* ALG_CALL alg_widget_style_string(const alg_widget* widget,
                                                     const char* name_utf8,
                                                     const char* fallback_utf8, int32_t state);
+/* 该属性在该状态下**是否被显式设置过**（精确判断，不做"任意状态"回退）。
+   声明式层做"先比差异再写"时要用它区分"没设过"和"设成了同一个值"；
+   需要回退语义的地方请直接用取值函数 + fallback —— 别用 has 去猜。
+   （判据就是这条：has(name, HOVER) 在只设过任意状态时应当返回 0。） */
+ALG_API int ALG_CALL alg_widget_style_has(const alg_widget* widget, const char* name_utf8,
+                                          int32_t state);
+/* 删掉某属性的全部状态项。换肤必须用它：新样式表里没有的规则要让旧值消失，
+   否则上一套主题的值会残留（ExDUIR 是靠"换主题就重建控件"绕开的） */
+ALG_API void ALG_CALL alg_widget_reset_style(alg_widget* widget, const char* name_utf8);
 ALG_API void ALG_CALL alg_widget_clear_style(alg_widget* widget);
 /* 版本号：每次真实变化 +1。样式层用它判断"要不要重新求值/是否发生战斗" */
 ALG_API uint32_t ALG_CALL alg_widget_style_revision(const alg_widget* widget);

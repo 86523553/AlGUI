@@ -91,8 +91,11 @@ bool StyleValues::set_color_all(std::string_view name, Color color) {
 }
 
 bool StyleValues::has(std::string_view name, int32_t state) const {
-    if (find(name, state) != nullptr) return true;
-    return state != kAnyState && find(name, kAnyState) != nullptr;
+    // **精确**判断该状态有没有被设过，不做 ANY 回退。
+    // 之前这里带了回退，于是"声明式层做差异比对"时永远得到"已设置"，
+    // 原样重套样式的变化数永远是"全部属性"（自检抓到：期望 0，实得 7）。
+    // 需要回退语义的地方用取值函数 + fallback，不要用 has 猜。
+    return find(name, state) != nullptr;
 }
 
 float StyleValues::number(std::string_view name, float fallback, int32_t state) const {
@@ -130,6 +133,20 @@ std::string_view StyleValues::string(std::string_view name, std::string_view fal
         }
     }
     return fallback;
+}
+
+bool StyleValues::reset(std::string_view name) {
+    bool erased = false;
+    for (size_t i = 0; i < entries_.size();) {
+        if (entries_[i].name == name) {
+            entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i));
+            erased = true;
+            continue;
+        }
+        ++i;
+    }
+    if (erased) ++revision_;
+    return erased;
 }
 
 bool StyleValues::clear() {

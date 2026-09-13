@@ -21,6 +21,7 @@
 #pragma once
 
 #include "core/types.h"
+#include "decl/diagnostic.h"
 
 #include <cstdint>
 #include <string>
@@ -84,14 +85,7 @@ struct Rule {
     size_t                   order = 0;
 };
 
-/// 一条解析出来的诊断（行号从 1 开始）。不静默、不丢：调用方打印或断言
-struct Diagnostic {
-    enum class Level : uint8_t { Warning, Error };
-    Level       level = Level::Error;
-    int         line = 0;
-    int         column = 0;
-    std::string message;
-};
+/// 一条解析出来的诊断（行号从 1 开始）。类型与容器见 decl/diagnostic.h —— 不静默、不丢
 
 // ---------------------------------------------------------------------------
 //  样式表
@@ -103,7 +97,7 @@ public:
 
     const std::vector<Rule>& rules() const noexcept { return rules_; }
     const std::vector<Declaration>& variables() const noexcept { return variables_; }
-    const std::vector<Diagnostic>& diagnostics() const noexcept { return diagnostics_; }
+    const Diagnostics& diagnostics() const noexcept { return diagnostics_; }
 
     size_t error_count() const noexcept;
     /// 诊断汇总成一行行文本（demo/自检直接打印）
@@ -128,7 +122,7 @@ public:
 private:
     std::vector<Rule>        rules_;
     std::vector<Declaration> variables_;   ///< :root / 任意位置的 --变量（后者覆盖前者）
-    std::vector<Diagnostic>  diagnostics_;
+    Diagnostics              diagnostics_;
 };
 
 } // namespace alg::decl
