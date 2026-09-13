@@ -110,7 +110,52 @@ build.cmd Release      :: 默认 Release；等价于 Debug
 
 ---
 
-## 五、验证（无头自检）
+## 五、Linux 后端（X11 + Cairo + Pango）
+
+存在的意义不是"支持 Linux"，而是**验证后端抽象是否真的成立**：
+除 `src/backend/x11_cairo/` 之外，`core/`、`widgets/`、`abi/`、公共头 `algui.h` **一行都没有改**。
+
+依赖与验证：
+
+```bash
+bash tools/dev/install_deps_ubuntu.sh        # apt 安装 cairo/pango/X11/字体/Xvfb
+bash tools/dev/linux_build.sh /path/to/AlGUI # 构建 + 全流程验证
+```
+
+`linux_build.sh` 做三件事：
+
+1. CMake + make 构建（含 C 编译器的 ABI 头断言，与 Windows 侧同样的规则 1）
+2. **无头自检**：`DISPLAY` 未设置也能离屏渲染出 PNG —— Linux 平台层的窗口是**延迟 realize** 的
+3. **X11 窗口像素校验**：Xvfb 里跑窗口模式，然后从 X 服务器侧用 `xwd` 抓 root 窗口原始像素，
+   统计背景色出现次数（实测 **259,089** 个命中）→ `X11_WINDOW_PAINTED_OK`。
+   这一步刻意不依赖程序自报成功：**cairo 的 xlib surface 创建失败是静默的**，
+   只有从 X 服务器一侧看像素才能证明窗口路径真的通了
+
+### 两个后端的差异（都在后端内部，上层不可见）
+
+| 项 | Windows (D2D) | Linux (Cairo/Pango) |
+|---|---|---|
+| 文本边界 | UTF-16（转换 + 缓存） | **直接吃 UTF-8，零转换** |
+| 彩色 emoji | ✅ COLR/CPAL（`ENABLE_COLOR_FONT`） | ❌ cairo 1.16 无彩色字体支持，渲染为单色轮廓 |
+| 窗口 | HWND + DXGI 交换链 | Xlib Window + cairo-xlib，延迟 realize |
+| 双缓冲 | 交换链 | image surface 后备缓冲，present 时一次贴图 |
+| 字体 | DirectWrite + 自动回退 | Pango + fontconfig 回退 |
+
+> 内核只存 UTF-8 这个决定在这里拿到了红利：Windows 后端要在边界转 UTF-16，
+> 而 Linux 后端**连转换都不需要**，直接用 `TextStore::utf8()`。
+
+### 跨平台测试暴露的真 bug（已修）
+
+Linux 首次出图时，**按钮上显示的是标签的文字**。原因：Linux 后端的排版缓存键用了
+`(TextStore::revision, style, width)`，而 `revision` 是每个 `TextStore` **各自从 1 开始计数**的，
+不同控件之间并不唯一 → 缓存撞号，按钮复用了标签的 `PangoLayout`。
+修复：缓存键加入内容哈希（与 D2D 后端一致）。
+
+教训：**"版本号"只在单个对象内有意义，不能当全局身份用。**
+
+---
+
+## 六、验证（Windows 无头自检）
 
 ```cmd
 build\Release\algui_demo.exe --selftest
@@ -135,7 +180,7 @@ build\Release\algui_demo.exe --selftest
 
 ---
 
-## 六、文本策略细节
+## 七、文本策略细节
 
 * ABI：`const char*`（NUL 结尾），内核 `TextStore` 存 UTF-8 + `revision`。
 * 边界：`TextStore::utf16()` 首次调用做转换并缓存；`revision` 变化即失效。
@@ -147,7 +192,7 @@ build\Release\algui_demo.exe --selftest
 
 ---
 
-## 七、Roadmap
+## 八、Roadmap
 
 | 版本 | 内容 |
 |---|---|

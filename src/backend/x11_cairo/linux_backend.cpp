@@ -24,6 +24,7 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace alg {
@@ -61,6 +62,15 @@ void round_rect_path(cairo_t* cr, double x, double y, double w, double h, double
     cairo_close_path(cr);
 }
 
+uint64_t hash_bytes(std::string_view s) {
+    uint64_t h = 1469598103934665603ull;   // FNV-1a
+    for (const char c : s) {
+        h ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
 uint64_t style_key(const TextStyle& style) {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](uint64_t v) { h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); };
@@ -69,6 +79,17 @@ uint64_t style_key(const TextStyle& style) {
     mix(static_cast<uint64_t>(style.weight));
     mix(style.italic ? 1u : 0u);
     mix(style.wrap ? 1u : 0u);
+    return h;
+}
+
+/// 排版缓存键：**必须含内容哈希**。
+/// 踩过的坑：只用 TextStore::revision 当键会跨控件撞号 ——
+/// revision 是每个 TextStore 各自从 1 开始计数的，不同控件之间并不唯一，
+/// 结果按钮复用了标签的 PangoLayout（Linux 首次出图就是这个问题）。
+uint64_t text_key(const TextRun& run, uint64_t style_hash, float width) {
+    uint64_t h = hash_bytes(run.text->utf8());
+    h ^= style_hash + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    h ^= static_cast<uint64_t>(width * 4.0f) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
     return h;
 }
 
@@ -114,9 +135,8 @@ private:
     cairo_t*         cr_ = nullptr;
     PangoContext*    pango_ctx_ = nullptr;
     PangoLayout*     layout_ = nullptr;
-    uint64_t         text_rev_ = ~0ull;
-    uint64_t         text_style_ = ~0ull;
-    float            text_width_ = -1.0f;
+    uint64_t         text_key_ = ~0ull;    // 内容 + 样式 + 可用宽度
+    uint64_t         text_rev_ = ~0ull;    // TextStore 版本（内容变化的快速判断）
     int              width_ = 1;
     int              height_ = 1;
     bool             frame_ok_ = false;
@@ -145,8 +165,7 @@ bool CairoSurface::rebuild() {
     if (back_ != nullptr) { cairo_surface_destroy(back_); back_ = nullptr; }
 
     text_rev_ = ~0ull;
-    text_style_ = ~0ull;
-    text_width_ = -1.0f;
+    text_key_ = ~0ull;
 
     back_ = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width_, height_);
     if (cairo_surface_status(back_) != CAIRO_STATUS_SUCCESS) return false;
@@ -242,9 +261,10 @@ void CairoSurface::sync_text(const TextRun& run, float max_width) {
     const TextStyle& style = *run.style;
     const uint64_t style_hash = style_key(style);
     const float width = style.wrap ? (max_width > 1.0f ? max_width : 1.0f) : -1.0f;
+    const uint64_t key = text_key(run, style_hash, width);
 
-    if (run.text->revision() == text_rev_ && style_hash == text_style_ && width == text_width_) {
-        return;                                  // 内容和样式都没变，跳过重新排版
+    if (key == text_key_ && run.text->revision() == text_rev_) {
+        return;                                  // 内容、样式、可用宽度都没变，跳过重新排版
     }
 
     PangoFontDescription* desc = pango_font_description_new();
@@ -264,8 +284,7 @@ void CairoSurface::sync_text(const TextRun& run, float max_width) {
     }
 
     text_rev_ = run.text->revision();
-    text_style_ = style_hash;
-    text_width_ = width;
+    text_key_ = key;
 }
 
 SizeF CairoSurface::measure_text(const TextRun& run, float max_width) {
