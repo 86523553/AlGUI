@@ -10,7 +10,9 @@
 //  自检跑： algui_demo.exe --selftest → 注入鼠标/按键/帧，离屏渲染 PNG，退出码 0 = 通过
 // ============================================================================
 #include <algui/algui.h>
+#include <algui/algui.hpp>      // C++ 链式封装（纯 header，可只用 C ABI 而不用它）
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -214,21 +216,25 @@ int32_t ALG_CALL ripple_proc(alg_widget* self, int32_t event,
 
             if (st->active) {
                 // 尺寸 out_cubic（扩张快收尾缓） + 淡出 in_cubic —— 与 易语言 版同一套思路。
-                // 区别：那边预渲染一张 PNG 圆再贴图，这里直接画矢量椭圆（无图片素材、任意 DPI 清晰）
+                // 区别一：那边预渲染 PNG 圆再贴图，这里直接矢量画（无图片素材、任意 DPI 清晰）
+                // 区别二：这里用**径向渐变**做软边，硬边圆盘看起来会"廉价"
                 const float t_size = alg_easing_out_cubic(st->progress);
                 const float t_fade = alg_easing_in_cubic(st->progress);
 
-                alg_color rc = st->ripple;
-                const float alpha = static_cast<float>(rc.a) * (1.0f - t_fade);
+                const float alpha = static_cast<float>(st->ripple.a) * (1.0f - t_fade);
                 if (alpha >= 1.0f) {
-                    rc.a = static_cast<uint8_t>(alpha > 255.0f ? 255.0f : alpha);
+                    alg_color inner = st->ripple;
+                    inner.a = static_cast<uint8_t>(alpha > 255.0f ? 255.0f : alpha);
+                    alg_color outer = inner;
+                    outer.a = 0;                       // 外圈透明 → 软边
+
                     const float max_r = farthest_corner(st->x, st->y, b.w, b.h);
                     const float r = max_r * t_size;
                     const alg_rect circle{b.x + st->x - r, b.y + st->y - r, r * 2.0f, r * 2.0f};
 
                     // 必须裁剪：否则涟漪会画到控件外面
                     alg_canvas_push_clip_round_rect(canvas, &body, st->radius);
-                    alg_canvas_fill_ellipse(canvas, &circle, rc);
+                    alg_canvas_fill_ellipse_gradient(canvas, &circle, inner, outer);
                     alg_canvas_pop_clip(canvas);
                 }
             }
@@ -431,34 +437,31 @@ int main(int argc, char** argv) {
     alg_widget* b_checked  = add_button(root, 616.0f, 92.0f, bw, bh, "选中");
     alg_widget* b_disabled = add_button(root, 812.0f, 92.0f, 60.0f, bh, "禁");
 
-    alg_widget* b_gradient = add_button(root, 28.0f,  148.0f, bw, bh, "渐变背景");
-    alg_widget* b_rounded  = add_button(root, 224.0f, 148.0f, bw, bh, "大圆角 + 边框");
-    alg_widget* b_keyboard = add_button(root, 420.0f, 148.0f, bw, bh, "键盘聚焦");
+    // 下排用 C++ 链式 API 创建（与上面的 C ABI 混用，操作的是同一批句柄）
+    algui::Ui ui(root);
+    algui::Button w_gradient = ui.button({28.0f, 148.0f, bw, bh}, "渐变背景")
+        .theme(algui::ButtonTheme()
+                   .radius(10.0f)
+                   .gradient(alg_color{70, 132, 214, 255}, alg_color{36, 62, 120, 255}));
+    algui::Button w_rounded = ui.button({224.0f, 148.0f, bw, bh}, "大圆角 + 边框")
+        .theme(algui::ButtonTheme()
+                   .radius(18.0f)
+                   .border_width(2.0f)
+                   .border(ALG_STATE_NORMAL, alg_color{120, 170, 240, 255})
+                   .border(ALG_STATE_HOVER, alg_color{160, 200, 255, 255})
+                   .gradient(alg_color{58, 88, 150, 255}, alg_color{96, 150, 220, 255}, true));
+    algui::Button w_keyboard = ui.button({420.0f, 148.0f, bw, bh}, "键盘聚焦").focusable();
+
+    alg_widget* b_gradient = w_gradient.handle();
+    alg_widget* b_rounded  = w_rounded.handle();
+    alg_widget* b_keyboard = w_keyboard.handle();
 
     alg_button_set_checkable(b_checked, 1);
     alg_button_set_checked(b_checked, 1);
     alg_widget_set_enabled(b_disabled, 0);
 
-    {
-        alg_button_theme theme;
-        alg_button_get_default_theme(&theme);
-        theme.bg_gradient_begin = alg_color{70, 132, 214, 255};
-        theme.bg_gradient_end   = alg_color{36, 62, 120, 255};
-        theme.radius            = 10.0f;
-        alg_button_set_theme(b_gradient, &theme);
-    }
-    {
-        alg_button_theme theme;
-        alg_button_get_default_theme(&theme);
-        theme.radius = 18.0f;
-        theme.border_width = 2.0f;
-        theme.border[ALG_STATE_NORMAL] = alg_color{120, 170, 240, 255};
-        theme.border[ALG_STATE_HOVER]  = alg_color{160, 200, 255, 255};
-        theme.bg_gradient_begin = alg_color{58, 88, 150, 255};
-        theme.bg_gradient_end   = alg_color{96, 150, 220, 255};
-        theme.gradient_axis     = 1;
-        alg_button_set_theme(b_rounded, &theme);
-    }
+
+
 
     alg_widget* builtin_buttons[] = {b_normal, b_hover, b_pressed, b_checked,
                                      b_disabled, b_gradient, b_rounded, b_keyboard};
@@ -584,6 +587,17 @@ int main(int argc, char** argv) {
                     {780, 182, alg_color{56, 62, 74, 255},  "自定义控件底色"},
                 };
                 std::printf("[AlGUI] 窗口自检: 客户区 %dx%d\n", cap.width, cap.height);
+
+                // 帧耗时实测：脏区重绘（涟漪按钮约 180x44）应远快于整窗重绘
+                alg_window_inject_mouse(window, 1, ripple_rect.x + 40.0f, ripple_rect.y + 22.0f);
+                const auto t0 = std::chrono::steady_clock::now();
+                constexpr int kFrames = 30;
+                for (int i = 0; i < kFrames; ++i) alg_window_inject_tick(window, 16.0f);
+                const auto t1 = std::chrono::steady_clock::now();
+                const double per_frame =
+                    std::chrono::duration<double, std::milli>(t1 - t0).count() / kFrames;
+                std::printf("[AlGUI] 帧耗时: 脏区重绘 %.2f ms/帧（%d 帧，脏区约 %.0fx%.0f）\n",
+                            per_frame, kFrames, (double)ripple_rect.w, (double)ripple_rect.h);
                 if (write_bmp("algui_window_capture.bmp", cap)) {
                     std::printf("[AlGUI] 窗口画面已导出 -> algui_window_capture.bmp（供人眼复核）\n");
                 }

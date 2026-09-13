@@ -58,9 +58,13 @@ struct X11Window {
     bool              alive = true;
 
     // 帧调度（一次一帧：触发后由 core 决定是否续帧）
-    bool  frame_pending = false;
-    float frame_delay_ms = 16.0f;
+    bool   frame_pending = false;
+    float  frame_delay_ms = 16.0f;
     double frame_at_ms = 0.0;
+    double frame_requested_ms = 0.0;     ///< 用于实测帧间隔
+    // Expose 累积：X11 一次失效可能拆成多个 Expose，count==0 时才算齐
+    RectF  pending_expose{};
+    bool   has_expose = false;
 };
 
 /// Cairo 的 rgb 是 0..1 非预乘；AlGUI 的 Color 是 0..255 RGBA
@@ -132,6 +136,7 @@ public:
     Canvas& canvas() override { return *this; }
     void  end() override;
     void  present() override;
+    void  present_region(const RectF& region) override;
     bool  save_png(const std::string& path_utf8) override;
 
     // ---- Canvas ----
@@ -143,6 +148,8 @@ public:
     void  fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
                                    bool horizontal) override;
     void  fill_ellipse(const RectF& r, Color c) override;
+    void  fill_ellipse_gradient(const RectF& r, Color inner, Color outer) override;
+    void  push_clip_rect(const RectF& r) override;
     void  push_clip_round_rect(const RectF& r, float radius) override;
     void  pop_clip() override;
     SizeF measure_text(const TextRun& run, float max_width) override;
@@ -236,11 +243,21 @@ void CairoSurface::end() {
 }
 
 void CairoSurface::present() {
+    present_region(RectF{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_)});
+}
+
+void CairoSurface::present_region(const RectF& region) {
     if (offscreen_ || xlib_ == nullptr || cr_ == nullptr) return;
+    const RectF full{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_)};
+    const RectF area = clip_to(region, full);
+    if (empty(area)) return;
+
     cairo_surface_flush(back_);
     cairo_t* wcr = cairo_create(xlib_);
     cairo_set_source_surface(wcr, back_, 0, 0);
     cairo_set_operator(wcr, CAIRO_OPERATOR_SOURCE);
+    cairo_rectangle(wcr, area.x, area.y, area.w, area.h);   // 只贴脏区
+    cairo_clip(wcr);
     cairo_paint(wcr);
     cairo_destroy(wcr);
     cairo_surface_flush(xlib_);
@@ -322,6 +339,39 @@ void CairoSurface::fill_ellipse(const RectF& r, Color c) {
     cairo_arc(cr_, 0.0, 0.0, 1.0, 0.0, 2.0 * kPi);
     cairo_restore(cr_);
     cairo_fill(cr_);
+}
+
+/// 径向渐变椭圆：软边涟漪 / 发光
+void CairoSurface::fill_ellipse_gradient(const RectF& r, Color inner, Color outer) {
+    if (cr_ == nullptr) return;
+    const double cx = r.x + r.w * 0.5;
+    const double cy = r.y + r.h * 0.5;
+    const double radius = (r.w > r.h ? r.w : r.h) * 0.5;
+    if (radius <= 0.0) return;
+
+    cairo_pattern_t* pattern = cairo_pattern_create_radial(cx, cy, 0.0, cx, cy, radius);
+    if (pattern == nullptr) return;
+    cairo_pattern_add_color_stop_rgba(pattern, 0.0, inner.r / 255.0, inner.g / 255.0,
+                                      inner.b / 255.0, inner.a / 255.0);
+    cairo_pattern_add_color_stop_rgba(pattern, 1.0, outer.r / 255.0, outer.g / 255.0,
+                                      outer.b / 255.0, outer.a / 255.0);
+
+    cairo_save(cr_);
+    cairo_translate(cr_, cx, cy);
+    cairo_scale(cr_, r.w * 0.5 > 0.0 ? r.w * 0.5 : 0.0001, r.h * 0.5 > 0.0 ? r.h * 0.5 : 0.0001);
+    cairo_arc(cr_, 0.0, 0.0, 1.0, 0.0, 2.0 * kPi);
+    cairo_restore(cr_);
+    cairo_set_source(cr_, pattern);
+    cairo_fill(cr_);
+    cairo_pattern_destroy(pattern);
+}
+
+void CairoSurface::push_clip_rect(const RectF& r) {
+    if (cr_ == nullptr) return;
+    cairo_save(cr_);
+    cairo_rectangle(cr_, r.x, r.y, r.w, r.h);
+    cairo_clip(cr_);
+    ++clip_depth_;
 }
 
 void CairoSurface::push_clip_round_rect(const RectF& r, float radius) {
@@ -442,6 +492,7 @@ public:
     void destroy_window(void* native) override;
     void show_window(void* native) override;
     void invalidate(void* native) override;
+    void invalidate_rect(void* native, const RectF& region) override;
     void set_cursor(void* native, int cursor) override;
     SizeF client_size(void* native) override;
     void request_frame(void* native, float delay_ms) override;
@@ -564,7 +615,6 @@ void X11Platform::invalidate(void* native) {
     if (w == nullptr || !w->realized) return;
     XClearArea(w->display, w->id, 0, 0, 0, 0, True);   // exposures=True -> Expose -> 重绘
 }
-
 void X11Platform::set_cursor(void* native, int cursor) {
     auto* w = static_cast<X11Window*>(native);
     if (w == nullptr || !w->realized || w->display == nullptr) return;
@@ -581,12 +631,20 @@ SizeF X11Platform::client_size(void* native) {
     return SizeF{static_cast<float>(w->width), static_cast<float>(w->height)};
 }
 
+void X11Platform::invalidate_rect(void* native, const RectF& region) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr || !w->realized) return;
+    XClearArea(w->display, w->id, static_cast<int>(region.x), static_cast<int>(region.y),
+               static_cast<unsigned>(region.w), static_cast<unsigned>(region.h), True);
+}
+
 void X11Platform::request_frame(void* native, float delay_ms) {
     auto* w = static_cast<X11Window*>(native);
     if (w == nullptr) return;
     w->frame_delay_ms = delay_ms > 0.0f ? delay_ms : 1.0f;
     w->frame_pending = true;
-    w->frame_at_ms = now_ms() + w->frame_delay_ms;
+    w->frame_requested_ms = now_ms();
+    w->frame_at_ms = w->frame_requested_ms + w->frame_delay_ms;
 }
 
 void X11Platform::cancel_frame(void* native) {
@@ -603,10 +661,25 @@ void X11Platform::dispatch(XEvent& ev) {
         Event out;
         out.shift = (ev.xkey.state & ShiftMask) != 0;
         switch (ev.type) {
-            case Expose:
-                if (ev.xexpose.count != 0) return;
+            case Expose: {
+                const RectF r{static_cast<float>(ev.xexpose.x), static_cast<float>(ev.xexpose.y),
+                              static_cast<float>(ev.xexpose.width),
+                              static_cast<float>(ev.xexpose.height)};
+                if (ev.xexpose.count != 0) {
+                    w.pending_expose = unite(w.pending_expose, r);   // 还有后续，先累积
+                    w.has_expose = true;
+                    return;
+                }
+                const RectF area = w.has_expose ? unite(w.pending_expose, r) : r;
+                w.pending_expose = RectF{};
+                w.has_expose = false;
                 out.kind = EventKind::Paint;
+                out.x = area.x;
+                out.y = area.y;
+                out.width = static_cast<int>(area.w);
+                out.height = static_cast<int>(area.h);
                 break;
+            }
             case ConfigureNotify:
                 if (ev.xconfigure.width == w.width && ev.xconfigure.height == w.height) return;
                 w.width = ev.xconfigure.width;
@@ -729,7 +802,10 @@ int X11Platform::run() {
             w->frame_pending = false;
             Event ev;
             ev.kind = EventKind::Timer;
-            ev.delta = w->frame_delay_ms;
+            // 实测间隔：select 超时会有抖动，用请求值会让动画忽快忽慢
+            const double measured = now - w->frame_requested_ms;
+            ev.delta = (measured > 0.0 && measured < 200.0) ? static_cast<float>(measured)
+                                                            : w->frame_delay_ms;
             if (w->cb != nullptr) w->cb->on_event(ev);
             if (quit_) break;
         }

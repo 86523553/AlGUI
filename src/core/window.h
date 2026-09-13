@@ -50,6 +50,8 @@ public:
     Widget& root() const noexcept { return *root_; }
     SizeF   client_size() const { return client_; }
     void    invalidate();
+    /// 只失效指定区域（脏矩形重绘；由系统合并重叠区域）
+    void    invalidate_rect(const RectF& region);
     void    set_background(Color c) noexcept { background_ = c; }
 
     /// 焦点管理
@@ -75,9 +77,11 @@ public:
 private:
     void ensure_surface(int w, int h);
     void apply_cursor_for(Widget* hovered);
-    void repaint();
+    /// 重绘（region 为空 = 整窗）
+    void repaint_region(const RectF& region);
+    void repaint() { repaint_region(RectF{0.0f, 0.0f, client_.w, client_.h}); }
 
-    void handle_paint();
+    void handle_paint(const Event& ev);
     void handle_resize(int w, int h);
     void handle_pointer_move(float x, float y, bool leaving);
     void handle_pointer_down(float x, float y);

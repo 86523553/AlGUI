@@ -14,6 +14,7 @@
 #include <ole2.h>          // OleInitialize / OleUninitialize（WIN32_LEAN_AND_MEAN 不含 OLE）
 #include <windowsx.h>
 
+#include <chrono>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -33,6 +34,7 @@ constexpr UINT_PTR kFrameTimerId = 1;
 struct FrameState {
     float delay_ms = 16.0f;
     bool  pending = false;
+    std::chrono::steady_clock::time_point requested_at{};   ///< 用于实测帧间隔
 };
 
 std::unordered_map<HWND, FrameState> g_frames;
@@ -99,11 +101,24 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         switch (msg) {
             case WM_ERASEBKGND:
                 return 1;                                  // 全自绘，禁止系统擦背景（防闪烁）
-            case WM_PAINT:
-                ev.kind = EventKind::Paint;
-                post(cb, ev);
-                ::ValidateRect(hwnd, nullptr);
+            case WM_PAINT: {
+                // 用系统给的更新区（rcPaint）当脏区：系统会自动合并重叠的失效区域，
+                // 于是 core 只需要重绘这么一小块，而不是每帧整窗重绘
+                PAINTSTRUCT ps{};
+                ::BeginPaint(hwnd, &ps);
+                const int pw = ps.rcPaint.right - ps.rcPaint.left;
+                const int ph = ps.rcPaint.bottom - ps.rcPaint.top;
+                if (pw > 0 && ph > 0) {
+                    ev.kind = EventKind::Paint;
+                    ev.x = static_cast<float>(ps.rcPaint.left);
+                    ev.y = static_cast<float>(ps.rcPaint.top);
+                    ev.width = pw;
+                    ev.height = ph;
+                    post(cb, ev);
+                }
+                ::EndPaint(hwnd, &ps);
                 return 0;
+            }
             case WM_SIZE:
                 if (wparam == SIZE_MINIMIZED) return 0;
                 ev.kind = EventKind::Resize;
@@ -170,9 +185,14 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     // 一次一帧：先停表，由 core 决定是否续帧（与 X11 侧语义一致）
                     ::KillTimer(hwnd, kFrameTimerId);
                     float dt = 16.0f;
+                    const auto now = std::chrono::steady_clock::now();
                     if (const auto it = g_frames.find(hwnd); it != g_frames.end()) {
                         it->second.pending = false;
-                        dt = it->second.delay_ms;
+                        // 用**实测**间隔而不是请求值：Windows 定时器粒度约 15.6ms，
+                        // 用请求值会让动画忽快忽慢
+                        const float measured = std::chrono::duration<float, std::milli>(
+                                                   now - it->second.requested_at).count();
+                        dt = (measured > 0.0f && measured < 200.0f) ? measured : it->second.delay_ms;
                     }
                     ev.kind = EventKind::Timer;
                     ev.delta = dt;
@@ -215,6 +235,7 @@ public:
     void destroy_window(void* native) override;
     void show_window(void* native) override;
     void invalidate(void* native) override;
+    void invalidate_rect(void* native, const RectF& region) override;
     void set_cursor(void* native, int cursor) override;
     SizeF client_size(void* native) override;
     void request_frame(void* native, float delay_ms) override;
@@ -319,6 +340,14 @@ void Win32Platform::invalidate(void* native) {
     ::InvalidateRect(static_cast<HWND>(native), nullptr, FALSE);
 }
 
+void Win32Platform::invalidate_rect(void* native, const RectF& region) {
+    if (native == nullptr) return;
+    RECT rc{static_cast<LONG>(region.x), static_cast<LONG>(region.y),
+            static_cast<LONG>(region.x + region.w + 0.999f),
+            static_cast<LONG>(region.y + region.h + 0.999f)};
+    ::InvalidateRect(static_cast<HWND>(native), &rc, FALSE);   // FALSE：背景自绘
+}
+
 void Win32Platform::set_cursor(void* native, int cursor) {
     if (native == nullptr) return;
     HWND hwnd = static_cast<HWND>(native);
@@ -341,6 +370,7 @@ void Win32Platform::request_frame(void* native, float delay_ms) {
     FrameState& state = g_frames[hwnd];
     state.delay_ms = delay_ms > 0.0f ? delay_ms : 1.0f;
     state.pending = true;
+    state.requested_at = std::chrono::steady_clock::now();
     ::SetTimer(hwnd, kFrameTimerId, static_cast<UINT>(state.delay_ms + 0.5f), nullptr);
 }
 

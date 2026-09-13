@@ -106,6 +106,7 @@ public:
     Canvas& canvas() override { return *this; }
     void  end() override;
     void  present() override;
+    void  present_region(const RectF& region) override;
     bool  save_png(const std::string& path_utf8) override;
 
     // ---- Canvas ----
@@ -117,6 +118,8 @@ public:
     void  fill_round_rect_gradient(const RectF& r, float radius, Color begin, Color end,
                                    bool horizontal) override;
     void  fill_ellipse(const RectF& r, Color c) override;
+    void  fill_ellipse_gradient(const RectF& r, Color inner, Color outer) override;
+    void  push_clip_rect(const RectF& r) override;
     void  push_clip_round_rect(const RectF& r, float radius) override;
     void  pop_clip() override;
     SizeF measure_text(const TextRun& run, float max_width) override;
@@ -137,8 +140,13 @@ private:
     ComPtr<IWICBitmap>           wic_;        ///< 仅离屏：PNG 编码源
     std::vector<uint8_t>         present_buffer_;   ///< 呈现用：按行打包的连续缓冲
     ComPtr<ID2D1SolidColorBrush> brush_;
-    /// 裁剪栈：图层遮罩用的几何要活到 PopLayer，所以自己存一份
-    std::vector<ComPtr<ID2D1RoundedRectangleGeometry>> clip_stack_;
+    /// 裁剪栈：图层遮罩用的几何要活到 PopLayer，所以自己存一份；
+    /// kind: 0 = 轴对齐矩形裁剪（PushAxisAlignedClip），1 = 圆角图层（PushLayer）
+    struct ClipEntry {
+        ComPtr<ID2D1RoundedRectangleGeometry> geometry;
+        uint8_t kind = 0;
+    };
+    std::vector<ClipEntry> clip_stack_;
     void*                        window_ = nullptr;    ///< 窗口表面的 HWND（离屏为 null）
     bool                         offscreen_ = false;
     bool                         target_ok_ = false;   // 目标位图是否可用于绘制
@@ -345,8 +353,14 @@ D2DSurface::D2DSurface(D2DBackend& backend, void* native_window, int w, int h)
 }
 
 D2DSurface::~D2DSurface() {
-    if (ctx_ != nullptr) ctx_->SetTarget(nullptr);
-    clip_stack_.clear();
+    if (ctx_ != nullptr) {
+        while (!clip_stack_.empty()) {          // 有未配对的 push 就先收掉
+            if (clip_stack_.back().kind == 1) ctx_->PopLayer();
+            else                              ctx_->PopAxisAlignedClip();
+            clip_stack_.pop_back();
+        }
+        ctx_->SetTarget(nullptr);
+    }
     target_.Reset();
     staging_.Reset();
     texture_.Reset();
@@ -466,25 +480,44 @@ void D2DSurface::end() {
 /// 呈现：把渲染结果位块传送到窗口 DC。
 /// 与 ExDUIR 同思路（它也是"渲染到自己的画布 → BitBlt 到窗口 HDC"，
 /// Wnd_ex.cpp:1753-1791），只是这里用 SetDIBitsToDevice 代替 GDI 互操作取 DC。
-/// 好处：不需要 DXGI 交换链，隐藏窗口也能渲染，也没有 ResizeBuffers/设备丢失那套坑。
 ///
-/// 坑：暂存纹理的 RowPitch 会按 256 字节对齐（900*4=3600 实际可能是 4096），
-/// 而 SetDIBitsToDevice 假定 DIB 扫描行**紧密排列**。直接把 mapped.pData 传进去会
-/// 每行错位、累积成横向条纹。所以必须先按行打包成连续缓冲。
+/// 两个坑：
+/// 1. 暂存纹理的 RowPitch 会按 256 字节对齐（900*4=3600 实际 4096），
+///    而 SetDIBitsToDevice 假定 DIB 扫描行**紧密排列**。直接传 mapped.pData 会
+///    每行错位、累积成横向条纹 —— 所以必须按行打包。
+/// 2. 必须支持"只传送脏区"：整窗 1.7MB/帧会很卡，只传按钮那一小块约 32KB/帧。
 void D2DSurface::present() {
+    present_region(RectF{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_)});
+}
+
+void D2DSurface::present_region(const RectF& region) {
     if (offscreen_ || window_ == nullptr || texture_ == nullptr) return;
+
+    const RectF full{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_)};
+    const RectF area = clip_to(region, full);
+    if (empty(area)) return;
 
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (!map_staging(mapped)) return;
 
-    const size_t row_bytes = static_cast<size_t>(width_) * 4u;
-    const size_t needed = row_bytes * static_cast<size_t>(height_);
+    const int x0 = static_cast<int>(area.x);
+    const int y0 = static_cast<int>(area.y);
+    const int x1 = static_cast<int>(area.x + area.w);
+    const int y1 = static_cast<int>(area.y + area.h);
+    const int band_w = x1 - x0;
+    const int band_h = y1 - y0;
+    if (band_w <= 0 || band_h <= 0) { unmap_staging(); return; }
+
+    const size_t row_bytes = static_cast<size_t>(band_w) * 4u;
+    const size_t needed = row_bytes * static_cast<size_t>(band_h);
     if (present_buffer_.size() < needed) present_buffer_.resize(needed);
 
     const auto* src = static_cast<const uint8_t*>(mapped.pData);
-    for (int y = 0; y < height_; ++y) {
+    for (int y = 0; y < band_h; ++y) {
         std::memcpy(present_buffer_.data() + static_cast<size_t>(y) * row_bytes,
-                    src + static_cast<size_t>(y) * mapped.RowPitch, row_bytes);
+                    src + static_cast<size_t>(y0 + y) * mapped.RowPitch +
+                        static_cast<size_t>(x0) * 4u,
+                    row_bytes);
     }
     unmap_staging();
 
@@ -492,13 +525,13 @@ void D2DSurface::present() {
     if (hdc != nullptr) {
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = width_;
-        bmi.bmiHeader.biHeight = -height_;          // 负数 = 自上而下，与 D2D 一致
+        bmi.bmiHeader.biWidth = band_w;
+        bmi.bmiHeader.biHeight = -band_h;          // 负数 = 自上而下
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
-        ::SetDIBitsToDevice(hdc, 0, 0, static_cast<UINT>(width_), static_cast<UINT>(height_),
-                            0, 0, 0, static_cast<UINT>(height_), present_buffer_.data(), &bmi,
+        ::SetDIBitsToDevice(hdc, x0, y0, static_cast<UINT>(band_w), static_cast<UINT>(band_h),
+                            0, 0, 0, static_cast<UINT>(band_h), present_buffer_.data(), &bmi,
                             DIB_RGB_COLORS);
         ::GdiFlush();
         ::ReleaseDC(static_cast<HWND>(window_), hdc);
@@ -631,6 +664,12 @@ void D2DSurface::fill_ellipse(const RectF& r, Color c) {
 }
 
 /// 圆角裁剪：用圆形几何做图层遮罩（D2D 的 PushAxisAlignedClip 只能裁矩形）
+void D2DSurface::push_clip_rect(const RectF& r) {
+    if (ctx_ == nullptr) return;
+    ctx_->PushAxisAlignedClip(to_d2d(r), D2D1_ANTIALIAS_MODE_ALIASED);
+    clip_stack_.push_back(ClipEntry{});
+}
+
 void D2DSurface::push_clip_round_rect(const RectF& r, float radius) {
     if (ctx_ == nullptr || backend_.factory() == nullptr) return;
     const float rad = radius > 0.0f ? radius : 0.0f;
@@ -642,13 +681,39 @@ void D2DSurface::push_clip_round_rect(const RectF& r, float radius) {
     const D2D1_LAYER_PARAMETERS1 params = D2D1::LayerParameters1(
         D2D1::InfiniteRect(), geometry.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     ctx_->PushLayer(params, nullptr);
-    clip_stack_.push_back(std::move(geometry));
+    ClipEntry entry;
+    entry.geometry = std::move(geometry);
+    entry.kind = 1;
+    clip_stack_.push_back(std::move(entry));
 }
 
 void D2DSurface::pop_clip() {
     if (ctx_ == nullptr || clip_stack_.empty()) return;
-    ctx_->PopLayer();
+    if (clip_stack_.back().kind == 1) ctx_->PopLayer();
+    else                              ctx_->PopAxisAlignedClip();
     clip_stack_.pop_back();
+}
+
+/// 径向渐变椭圆：软边涟漪 / 发光（内圈实、外圈透明）
+void D2DSurface::fill_ellipse_gradient(const RectF& r, Color inner, Color outer) {
+    if (ctx_ == nullptr) return;
+    const D2D1_POINT_2F center = D2D1::Point2F(r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+
+    D2D1_GRADIENT_STOP stops[2]{};
+    stops[0].position = 0.0f;
+    stops[0].color = to_d2d(inner);
+    stops[1].position = 1.0f;
+    stops[1].color = to_d2d(outer);
+
+    ComPtr<ID2D1GradientStopCollection> collection;
+    if (FAILED(ctx_->CreateGradientStopCollection(stops, 2, &collection))) return;
+
+    ComPtr<ID2D1RadialGradientBrush> gradient;
+    const D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props = D2D1::RadialGradientBrushProperties(
+        center, D2D1::Point2F(0.0f, 0.0f), r.w * 0.5f, r.h * 0.5f);
+    if (FAILED(ctx_->CreateRadialGradientBrush(props, collection.Get(), &gradient))) return;
+
+    ctx_->FillEllipse(D2D1::Ellipse(center, r.w * 0.5f, r.h * 0.5f), gradient.Get());
 }
 
 SizeF D2DSurface::measure_text(const TextRun& run, float max_width) {

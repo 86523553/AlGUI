@@ -91,7 +91,8 @@ public:
     Engine& engine() const noexcept { return engine_; }
 
     // ---- 绘制与命中 ----
-    void paint_tree(Canvas& c);
+    /// clip 非空时做脏矩形剔除：与 clip 不相交的子树直接跳过
+    void paint_tree(Canvas& c, const RectF* clip = nullptr);
     virtual void paint(Canvas& c) { (void)c; }
     /// 返回最深处**接受鼠标**的控件（用于按下/焦点/光标）；都不命中则 nullptr
     Widget* hit_test(float x, float y);
@@ -106,10 +107,12 @@ public:
     // ---- 动画 ----
     /// 推进动画；返回 true 表示"还需要下一帧"（由 Window 负责续帧）
     virtual bool tick(float dt_ms) { (void)dt_ms; return false; }
-    /// 递归推帧，返回子树里是否还有动画在跑
-    bool tick_tree(float dt_ms);
+    /// 递归推帧；dirty 收集"仍在动画中"的控件矩形（供脏区重绘）
+    bool tick_tree(float dt_ms, RectF* dirty);
     /// 请求下一帧（默认约 60fps）—— 动画控件在状态变化时调用
     void request_frame(float delay_ms = 16.0f);
+    /// 使自己的矩形失效（状态变化的控件调用；交给系统合并脏区）
+    void invalidate();
     // ---- 事件 ----
     using ClickHandler = std::function<void(Widget&)>;
     void on_click(ClickHandler fn) { on_click_ = std::move(fn); }

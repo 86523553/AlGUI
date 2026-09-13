@@ -70,23 +70,29 @@ void Widget::collect_focusable(std::vector<Widget*>& out) {
     for (auto& ch : children_) ch->collect_focusable(out);
 }
 
-void Widget::paint_tree(Canvas& c) {
+void Widget::paint_tree(Canvas& c, const RectF* clip) {
     if (!visible_) return;
+    if (clip != nullptr && !intersects(bounds_, *clip)) return;   // 脏矩形剔除
     paint(c);
-    for (const auto& ch : children_) ch->paint_tree(c);
+    for (const auto& ch : children_) ch->paint_tree(c, clip);
 }
 
-bool Widget::tick_tree(float dt_ms) {
+bool Widget::tick_tree(float dt_ms, RectF* dirty) {
     if (!visible_) return false;
     bool more = tick(dt_ms);
+    if (more && dirty != nullptr) *dirty = unite(*dirty, bounds_);   // 在动画的控件要重绘
     for (const auto& ch : children_) {
-        if (ch->tick_tree(dt_ms)) more = true;   // 不要短路：所有子树都要推帧
+        if (ch->tick_tree(dt_ms, dirty)) more = true;                // 不短路：所有子树都要推帧
     }
     return more;
 }
 
 void Widget::request_frame(float delay_ms) {
     if (window_ != nullptr) window_->request_frame(delay_ms);
+}
+
+void Widget::invalidate() {
+    if (window_ != nullptr) window_->invalidate_rect(bounds_);
 }
 
 Widget* Widget::hit_test(float x, float y) {

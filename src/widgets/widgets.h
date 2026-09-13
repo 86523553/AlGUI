@@ -48,16 +48,14 @@ struct ButtonTheme {
     float press_offset_x = 0.0f;   ///< 按下时内容偏移（按下手感）
     float press_offset_y = 1.0f;
     float text_padding_x = 10.0f;  ///< 文本左右内边距
-
-    /// 涟漪颜色（含自身 alpha）。对应 易语言 Md按钮 里的"按下颜色"
-    Color ripple{255, 255, 255, 110};
-    float ripple_duration_ms = 380.0f;
 };
 
 /// 默认按钮主题（深色系）。alg_button_get_default_theme 会把它导出给调用方改
 ButtonTheme default_button_theme();
 
-/// 按钮：状态调色板 + 圆角/边框/渐变 + 选中态 + 焦点环 + 按下涟漪
+/// 按钮：状态调色板 + 圆角/边框/渐变 + 选中态 + 焦点环 + 点击回调。
+/// 刻意**不含**特效（涟漪/缩放/发光）—— 效果属于"样式/扩展层"，
+/// 内置控件只负责绘制与状态，不该把某种动效焊死在核心里。
 class Button final : public Widget {
 public:
     explicit Button(Engine& e);
@@ -65,30 +63,12 @@ public:
     void paint(Canvas& c) override;
     bool interactive() const noexcept override { return true; }
 
-    /// 动画帧：推进涟漪；返回 true 表示还要下一帧
-    bool tick(float dt_ms) override;
-    /// 指针按下 → 从点击点开始涟漪（与自定义控件走同一条事件路径）
-    bool on_widget_event(const WidgetEventInfo& info) override;
-    bool activate() override;      ///< 键盘激活也从中心起一个涟漪
-
     ButtonTheme&       theme() noexcept { return theme_; }
     const ButtonTheme& theme() const noexcept { return theme_; }
     void set_theme(const ButtonTheme& t) { theme_ = t; }
 
 private:
-    /// 涟漪状态：起点为控件内局部坐标，progress 0..1
-    struct Ripple {
-        float x = 0.0f;
-        float y = 0.0f;
-        float progress = 0.0f;
-        bool  active = false;
-    };
-
-    void start_ripple(float lx, float ly);
-    void paint_ripple(Canvas& c);
-
     ButtonTheme theme_{};
-    Ripple      ripple_{};
 };
 
 } // namespace alg

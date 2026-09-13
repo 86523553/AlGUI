@@ -43,8 +43,11 @@ public:
                                           bool horizontal) = 0;
     /// 椭圆填充（涟漪按钮的水波纹用；r 是外接矩形）
     virtual void fill_ellipse(const RectF& r, Color c) = 0;
+    /// 椭圆径向渐变填充（内圈 inner → 外圈 outer），用于软边涟漪 / 发光
+    virtual void fill_ellipse_gradient(const RectF& r, Color inner, Color outer) = 0;
 
-    /// 裁剪栈：把后续绘制限制在圆角矩形内。必须成对调用
+    /// 裁剪栈：把后续绘制限制在矩形 / 圆角矩形内。必须成对调用
+    virtual void push_clip_rect(const RectF& r) = 0;
     virtual void push_clip_round_rect(const RectF& r, float radius) = 0;
     virtual void pop_clip() = 0;
 
@@ -64,6 +67,9 @@ public:
     virtual Canvas& canvas() = 0;
     virtual void  end() = 0;        ///< 结束一帧（EndDraw）
     virtual void  present() = 0;    ///< 窗口表面：Present；离屏表面：无操作
+    /// 只把脏区呈现到窗口 —— "动画不卡"的关键：整窗 900x470x4≈1.7MB/帧，
+    /// 只传送按钮那一小块则约 32KB/帧（约 50 倍差距）
+    virtual void  present_region(const RectF& region) = 0;
     virtual bool  save_png(const std::string& path_utf8) = 0;
 };
 
@@ -87,6 +93,8 @@ public:
     virtual void  destroy_window(void* native) = 0;
     virtual void  show_window(void* native) = 0;
     virtual void  invalidate(void* native) = 0;
+    /// 只失效指定区域（交给系统合并：Windows 用 InvalidateRect、X11 用 XClearArea）
+    virtual void  invalidate_rect(void* native, const RectF& region) = 0;
     /// 设置窗口当前光标（值语义为 alg::Cursor）
     virtual void  set_cursor(void* native, int cursor) = 0;
     virtual SizeF client_size(void* native) = 0;

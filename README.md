@@ -306,6 +306,74 @@ D3D11 暂存纹理的 `RowPitch` 会按 256 字节对齐（900×4 = 3600，实�
 修复：先按行打包成连续缓冲，再交给 GDI。教训是**"渲染正确"和"呈现正确"是两件事**，
 必须分别验证。
 
+### 帧路径：脏区重绘 + 只传送脏区
+
+第一版每帧都做"整窗重绘 + 整窗回读（1.7MB×2）+ 全屏位块传送"，动画明显发卡。现在改成：
+
+- **由系统更新区驱动**：Windows 用 `BeginPaint` 的 `rcPaint`、X11 用合并后的 `Expose` 矩形，
+  系统本身就负责合并重叠脏区，core 只重绘这一小块
+- **只传送脏区**：`Surface::present_region()`；涟漪按钮 180×44 约 32KB/帧，
+  对比整窗 1.7MB/帧（约 53 倍）
+- **脏区剔除**：`Widget::paint_tree(canvas, clip)` 直接跳过与脏区不相交的子树
+- **实测帧间隔**：用 `steady_clock` 测真实间隔而不是请求值 —— Windows 定时器粒度约 15.6ms，
+  用请求值会让动画忽快忽慢
+
+实测（`--window-selftest` 输出）：**脏区重绘 0.27 ms/帧**，约占 60fps 预算的 4%。
+
+### 效果不焊在控件里
+
+内置 `Button` **不含任何动效**（涟漪/缩放/发光）。第一版把涟漪写在 `Button::paint` 里，
+这是错的：效果属于"样式/扩展层"，内置控件只负责"状态 + 几何 + 文本"。
+现在涟漪是 demo 里的一个**扩展控件**（纯 C ABI 实现），并且用径向渐变做软边 ——
+硬边圆盘看起来廉价。
+
+### 两种 API 风格（`include/algui/algui.hpp`）
+
+C++ 链式封装是纯 header，只依赖公共 C ABI，可以不用：
+
+```cpp
+algui::Ui ui(root);
+ui.button({28, 148, 180, 44}, "渐变背景")
+    .theme(algui::ButtonTheme().radius(10.0f)
+                               .gradient({70,132,214,255}, {36,62,120,255}))
+    .on_click(on_ok);
+```
+
+用 CRTP 保证链式不丢类型（`.theme(...)` 之后还能接 `.on_click(...)`）。
+它与 C ABI 混用同一批句柄，不引入虚表、不影响 ABI 契约。
+
+### 与 ExDUIR 的 API 兼容性（有意不做"完全兼容"）
+
+ExDUIR 的接口建立在三样东西上：**索引式属性** `Ex_ObjSetLong(hObj, idx, val)`、
+**裸指针句柄** `HEXOBJ`、**把参数塞进 `wParam/lParam`** 的回调。这三样正是本项目
+第七章刻意去掉的（类型不安全、无法校验失效句柄、编译器布局泄漏到 ABI）。
+
+所以策略是：
+1. **命名与习惯对齐**：`alg_widget_*` 对应 `Ex_Obj*`，语义一一可查（下面这张表就是给移植用的）
+2. **必要时提供兼容层**：`exdui_compat.h` 把最常用的二三十个 ExDUIR 调用映射到我们的 ABI，
+   让移植接近"改函数名"；但**不模拟 `Ex_ObjSetLong` 的索引语义**
+3. 完整的映射表在移植时再逐项补
+
+| ExDUIR | AlGUI |
+|---|---|
+| `Ex_Init` / `Ex_UnInit` | `alg_engine_create` / `alg_engine_destroy` |
+| `Ex_WndCreate` / `Ex_DUIBindWindowEx` | `alg_window_create` |
+| `Ex_DUIShowWindow` | `alg_window_show` |
+| `Ex_WndMsgLoop` | `alg_run` |
+| `Ex_ObjCreateEx` | `alg_widget_create_ex`（自定义类）/ `alg_button_create` 等 |
+| `Ex_ObjRegister` | `alg_widget_class_register` |
+| `Ex_ObjSetLong`（索引） | 类型化 setter：`alg_widget_set_text` / `alg_button_set_theme` … |
+| `Ex_ObjSetPos` | `alg_widget_set_bounds` |
+| `Ex_ObjHandleEvent` | `alg_widget_on_click` |
+| `Ex_ObjBeginPaint` / `Ex_EndPaint` | `ALG_WE_PAINT` 事件里的 `alg_canvas_*` |
+| `Ex_ObjScrollSetInfo` | `alg_widget_request_frame`（动画）/ 将来的布局层 |
+| `Ex_SetLastError` / `Ex_GetLastError` | `alg_last_error` |
+| `_canvas_*` / `_brush_*` | `alg_canvas_*` |
+| `Easing_*` | `alg_easing_*` |
+
+> 组件类名（`BUTTONEX_PROP_*` 那类）也不需要模拟：我们的等价物是
+> `alg_button_theme`（显式状态调色板），比索引属性更好查、编译器能校验。
+
 ### 不靠肉眼判断截图：`tools/dev/png_probe.py`
 
 截图里的状态差异很容易看错，所以验证走**像素断言**：
@@ -358,7 +426,9 @@ X11 的 `X.h` 里 `#define None 0L`，于是 C++ 的 `Key::None` 在 Linux 侧�
 
 | 版本 | 内容 |
 |---|---|
-| v0.2 | DPI 缩放与逻辑坐标系、布局系统（绝对/线性/流式/表格 + 可注册布局）、主题与资源包、控件类注册表、编辑框（自绘文本 + 光标/选区，复用 DWrite 布局） |
-| v0.3 | 声明式层：XML 布局 + 样式 + 资源包加载器（对应 XCGUI 的优势，但不侵入内核） |
-| v0.4 | 第二个渲染后端原型（Skia）+ 第二个平台后端（X11），用来验证抽象是否真的成立 |
-| 持续 | 设备丢失恢复、无障碍（UIA）、多窗口/多显示器 DPI、IME 候选窗定位、剪贴板与拖放 |
+| v0.4 | **控件一个个补齐**（都作为扩展实现，不改内核）：ExDUIR 的渐变按钮 / 图标按钮 / CheckButton / RadioButton / Switch / NavButton / ListButton；XCGUI 的状态图片按钮、五态图按钮。需要先做图像层 |
+| v0.4 | **图像层**：图片解码（WIC / cairo-image）+ UTF-8 路径 + 工程内资产寻址 + 九宫格拉伸 —— 这是"图标按钮 / 状态图片 / 主题素材"的共同前置 |
+| v0.5 | **声明式层**：JSON 结构 + CSS 式样式（选择器 / 变量 / 状态伪类）+ 热重载。值模型参考 `krnln::json`（variant + 数组/对象 + 路径），但自研实现以保持零依赖（除非确认其 license 允许 vendor） |
+| v0.5 | 主题即变量表：换一份变量文件就换肤；`alg_button_theme` 这类 C 结构体逐步改为文本描述 |
+| v0.6 | ExDUIR 兼容层 `exdui_compat.h`（常用调用映射；不模拟索引式属性语义） |
+| 持续 | 设备丢失恢复、UIA 无障碍、多显示器 DPI、IME 候选窗定位、剪贴板与拖放、GDI 互操作呈现（省掉 GPU→CPU 回读，ExDUIR 的做法） |

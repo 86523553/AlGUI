@@ -166,9 +166,6 @@ typedef struct alg_button_theme {
 
     float     press_offset_x, press_offset_y;     /* 按下时内容偏移（按下手感） */
     float     text_padding_x;                     /* 文本左右内边距 */
-
-    alg_color ripple;                             /* 涟漪颜色（含自身 alpha） */
-    float     ripple_duration_ms;                 /* 涟漪时长，<=0 → 380ms */
 } alg_button_theme;
 
 ALG_API void ALG_CALL alg_button_get_default_theme(alg_button_theme* out_theme);
@@ -209,7 +206,11 @@ ALG_API void ALG_CALL alg_canvas_fill_round_rect_gradient(alg_canvas* canvas, co
                                                          float radius, alg_color begin,
                                                          alg_color end, int32_t horizontal);
 ALG_API void ALG_CALL alg_canvas_fill_ellipse(alg_canvas* canvas, const alg_rect* rect, alg_color color);
+/* 径向渐变椭圆：内圈 inner → 外圈 outer（软边涟漪 / 发光效果） */
+ALG_API void ALG_CALL alg_canvas_fill_ellipse_gradient(alg_canvas* canvas, const alg_rect* rect,
+                                                       alg_color inner, alg_color outer);
 /* 裁剪栈：成对使用（涟漪等效果必须裁到圆角内，否则溢出边界） */
+ALG_API void ALG_CALL alg_canvas_push_clip_rect(alg_canvas* canvas, const alg_rect* rect);
 ALG_API void ALG_CALL alg_canvas_push_clip_round_rect(alg_canvas* canvas, const alg_rect* rect, float radius);
 ALG_API void ALG_CALL alg_canvas_pop_clip(alg_canvas* canvas);
 /* 文本：字体族/字号/粗斜体取自 owner 控件（用 alg_widget_set_font_size 等设置） */
@@ -272,6 +273,8 @@ ALG_API alg_rect    ALG_CALL alg_widget_get_bounds(alg_widget* widget);
 ALG_API const char* ALG_CALL alg_widget_get_text(alg_widget* widget);
 /* 让控件要下一帧（动画）—— 内部用平台定时器/select 超时驱动 */
 ALG_API void        ALG_CALL alg_widget_request_frame(alg_widget* widget, float delay_ms);
+/* 只失效该控件矩形（状态变化时用；由系统合并脏区，避免整窗重绘） */
+ALG_API void        ALG_CALL alg_widget_invalidate(alg_widget* widget);
 
 /* ---- 缓动（自定义动画直接用；对应 ExDUIR 的 Easing 库） ---------------- */
 ALG_API float ALG_CALL alg_easing_linear(float t);

@@ -55,6 +55,14 @@ void Window::invalidate() {
     if (native_ != nullptr) engine_.platform().invalidate(native_);
 }
 
+void Window::invalidate_rect(const RectF& region) {
+    if (native_ == nullptr) return;
+    const RectF area = clip_to(align_out(region), RectF{0.0f, 0.0f, client_.w, client_.h});
+    if (empty(area)) return;
+    // 交给系统合并重叠脏区（Windows: InvalidateRect；X11: XClearArea）
+    engine_.platform().invalidate_rect(native_, area);
+}
+
 void Window::request_frame(float delay_ms) {
     if (native_ == nullptr) return;
     animating_ = true;
@@ -119,20 +127,41 @@ void Window::apply_cursor_for(Widget* hovered) {
 }
 
 // ---------------------------------------------------------------- 绘制 ----
-void Window::repaint() {
+/// 只重绘指定区域：清脏区 → 裁剪 → 遍历控件树（不相交的子树会跳过）→ 只传送脏区。
+/// 对比整窗重绘：绘制面积从 900x470 降到按钮那一小块，传送量从 1.7MB 降到约 32KB。
+void Window::repaint_region(const RectF& region) {
+    if (root_ == nullptr) return;
+
+    const RectF full{0.0f, 0.0f, client_.w, client_.h};
+    const RectF area = clip_to(align_out(region), full);
+    if (empty(area)) return;
+
+    const bool partial = !(area.x <= 0.0f && area.y <= 0.0f &&
+                           area.w >= full.w && area.h >= full.h);
+
     ensure_surface(static_cast<int>(client_.w), static_cast<int>(client_.h));
-    if (!surface_ || !root_) return;
+    if (!surface_) return;
 
     surface_->begin();
     Canvas& c = surface_->canvas();
-    c.clear(background_);
-    root_->paint_tree(c);
+    c.fill_rect(area, background_);          // 只清脏区（不能整目标 Clear）
+    c.push_clip_rect(area);
+    root_->paint_tree(c, partial ? &area : nullptr);
+    c.pop_clip();
     surface_->end();
-    surface_->present();
+
+    if (partial) surface_->present_region(area);
+    else         surface_->present();
 }
 
-void Window::handle_paint() {
-    repaint();
+void Window::handle_paint(const Event& ev) {
+    // 系统给的更新区就是脏区（Windows: rcPaint；X11: 合并后的 Expose 矩形）
+    if (ev.width > 0 && ev.height > 0) {
+        repaint_region(RectF{ev.x, ev.y, static_cast<float>(ev.width),
+                             static_cast<float>(ev.height)});
+    } else {
+        repaint();
+    }
 }
 
 void Window::handle_resize(int w, int h) {
@@ -255,10 +284,11 @@ void Window::handle_key_down(Key key, bool shift) {
 // ---------------------------------------------------------------- 动画 ----
 void Window::advance_animation(float dt_ms) {
     if (root_ == nullptr) return;
-    const bool more = root_->tick_tree(dt_ms);
-    repaint();
+    RectF dirty{};
+    const bool more = root_->tick_tree(dt_ms, &dirty);
+    if (!empty(dirty)) repaint_region(dirty);   // 同步重绘脏区（无头模式也走这条）
     if (more) {
-        request_frame(16.0f);          // 还有动画在跑，续帧
+        request_frame(16.0f);                   // 还有动画在跑，续帧
     } else {
         cancel_frame();
     }
@@ -267,7 +297,7 @@ void Window::advance_animation(float dt_ms) {
 // ---------------------------------------------------------------- 事件入口 ----
 void Window::on_event(const Event& ev) {
     switch (ev.kind) {
-        case EventKind::Paint:        handle_paint(); break;
+        case EventKind::Paint:        handle_paint(ev); break;
         case EventKind::Resize:       handle_resize(ev.width, ev.height); break;
         case EventKind::PointerMove:  handle_pointer_move(ev.x, ev.y, false); break;
         case EventKind::PointerLeave: handle_pointer_move(-1.0f, -1.0f, true); break;

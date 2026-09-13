@@ -64,4 +64,39 @@ constexpr RectF inset(const RectF& r, float d) noexcept {
     return RectF{r.x + d, r.y + d, r.w - 2.0f * d, r.h - 2.0f * d};
 }
 
+constexpr bool empty(const RectF& r) noexcept { return r.w <= 0.0f || r.h <= 0.0f; }
+
+/// 两个矩形是否相交（脏矩形剔除用）
+constexpr bool intersects(const RectF& a, const RectF& b) noexcept {
+    return !(a.x >= b.x + b.w || b.x >= a.x + a.w || a.y >= b.y + b.h || b.y >= a.y + a.h);
+}
+
+constexpr RectF unite(const RectF& a, const RectF& b) noexcept {
+    if (empty(a)) return b;
+    if (empty(b)) return a;
+    const float x0 = a.x < b.x ? a.x : b.x;
+    const float y0 = a.y < b.y ? a.y : b.y;
+    const float x1 = (a.x + a.w) > (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+    const float y1 = (a.y + a.h) > (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+    return RectF{x0, y0, x1 - x0, y1 - y0};
+}
+
+/// 对齐到整数像素并向外扩 1px：脏区重绘时避免边缘出现缝隙
+inline RectF align_out(const RectF& r) noexcept {
+    const float x0 = static_cast<float>(static_cast<int>(r.x)) - 1.0f;
+    const float y0 = static_cast<float>(static_cast<int>(r.y)) - 1.0f;
+    const float x1 = static_cast<float>(static_cast<int>(r.x + r.w + 0.999f)) + 1.0f;
+    const float y1 = static_cast<float>(static_cast<int>(r.y + r.h + 0.999f)) + 1.0f;
+    return RectF{x0, y0, x1 - x0, y1 - y0};
+}
+
+constexpr RectF clip_to(const RectF& r, const RectF& bounds) noexcept {
+    const float x0 = r.x > bounds.x ? r.x : bounds.x;
+    const float y0 = r.y > bounds.y ? r.y : bounds.y;
+    const float x1 = (r.x + r.w) < (bounds.x + bounds.w) ? (r.x + r.w) : (bounds.x + bounds.w);
+    const float y1 = (r.y + r.h) < (bounds.y + bounds.h) ? (r.y + r.h) : (bounds.y + bounds.h);
+    if (x1 <= x0 || y1 <= y0) return RectF{x0, y0, 0.0f, 0.0f};
+    return RectF{x0, y0, x1 - x0, y1 - y0};
+}
+
 } // namespace alg

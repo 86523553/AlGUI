@@ -1,11 +1,7 @@
 #include "widgets/widgets.h"
 
 #include "backend/backend.h"
-#include "core/easing.h"
 #include "core/engine.h"
-
-#include <algorithm>
-#include <cmath>
 
 namespace alg {
 
@@ -31,8 +27,6 @@ ButtonTheme default_button_theme() {
     theme.press_offset_x = 0.0f;
     theme.press_offset_y = 1.0f;
     theme.text_padding_x = 10.0f;
-    theme.ripple = rgba(255, 255, 255, 110);
-    theme.ripple_duration_ms = 380.0f;
     return theme;
 }
 
@@ -48,73 +42,9 @@ Button::Button(Engine& engine) : Widget(engine, WidgetKind::Button) {
     set_cursor(Cursor::Hand);
 }
 
-void Button::start_ripple(float lx, float ly) {
-    ripple_.x = std::clamp(lx, 0.0f, bounds_.w);
-    ripple_.y = std::clamp(ly, 0.0f, bounds_.h);
-    ripple_.progress = 0.0f;
-    ripple_.active = true;
-    request_frame();                 // 交给 Window 的帧调度（平台定时器）
-}
-
-bool Button::on_widget_event(const WidgetEventInfo& info) {
-    // 内置控件与自定义控件走同一条事件路径：这里是"从点击点起涟漪"
-    if (info.kind == WidgetEventKind::PointerDown) {
-        start_ripple(info.x, info.y);
-        return false;                 // 不拦事件，让默认的按下/焦点逻辑继续
-    }
-    return false;
-}
-
-bool Button::activate() {
-    // 键盘激活没有点击点，从中心起涟漪，反馈更自然
-    if (enabled_) start_ripple(bounds_.w * 0.5f, bounds_.h * 0.5f);
-    return Widget::activate();
-}
-
-bool Button::tick(float dt_ms) {
-    if (!ripple_.active) return false;
-    const float duration = theme_.ripple_duration_ms > 1.0f ? theme_.ripple_duration_ms : 380.0f;
-    ripple_.progress += dt_ms / duration;
-    if (ripple_.progress >= 1.0f) {
-        ripple_.progress = 0.0f;
-        ripple_.active = false;
-        return false;
-    }
-    return true;
-}
-
-void Button::paint_ripple(Canvas& c) {
-    if (!ripple_.active) return;
-
-    // 尺寸用 out_cubic（扩张快、收尾缓），淡出用 in_cubic —— 与 易语言 版的
-    // "缓动1 管大小 / Alpha = 120 - 120×缓动2" 是同一套思路，只是这里全程矢量绘制，
-    // 不需要预先渲染成 PNG 圆再贴图
-    const float t_size = easing::out_cubic(ripple_.progress);
-    const float t_fade = easing::in_cubic(ripple_.progress);
-
-    Color rc = theme_.ripple;
-    const float alpha = static_cast<float>(rc.a) * (1.0f - t_fade);
-    if (alpha < 1.0f) return;
-    rc.a = static_cast<uint8_t>(std::lround(std::clamp(alpha, 0.0f, 255.0f)));
-
-    // 半径：从点击点到四个角的最远距离 —— 保证能铺满整个按钮
-    const float dx0 = ripple_.x;
-    const float dy0 = ripple_.y;
-    const float dx1 = bounds_.w - ripple_.x;
-    const float dy1 = bounds_.h - ripple_.y;
-    const float max_r = std::max({std::sqrt(dx0 * dx0 + dy0 * dy0),
-                                  std::sqrt(dx1 * dx1 + dy0 * dy0),
-                                  std::sqrt(dx0 * dx0 + dy1 * dy1),
-                                  std::sqrt(dx1 * dx1 + dy1 * dy1)});
-    const float r = max_r * t_size;
-    if (r <= 0.5f) return;
-
-    // 关键：裁剪到圆角矩形，否则涟漪会溢出按钮边界
-    c.push_clip_round_rect(bounds_, theme_.radius);
-    c.fill_ellipse(RectF{bounds_.x + ripple_.x - r, bounds_.y + ripple_.y - r, r * 2.0f, r * 2.0f}, rc);
-    c.pop_clip();
-}
-
+/// 内置按钮只画"状态 + 几何 + 文本"：
+/// 调色板按 visual_state() 选色，可选线性渐变背景、可选圆角边框、focus-visible 焦点环。
+/// 动效（涟漪、缩放、发光）一律交给扩展层，不在这里硬编码。
 void Button::paint(Canvas& c) {
     const WidgetState state = visual_state();
     const int state_i = state_index(state);
@@ -142,8 +72,6 @@ void Button::paint(Canvas& c) {
         c.fill_round_rect(bounds_, theme_.radius, bg);
     }
 
-    paint_ripple(c);
-
     if (theme_.border_width > 0.0f && border.a > 0) {
         c.stroke_round_rect(bounds_, theme_.radius, border, theme_.border_width);
     }
@@ -158,7 +86,7 @@ void Button::paint(Canvas& c) {
         RectF text_rect = bounds_;
         text_rect.x += theme_.text_padding_x;
         text_rect.w -= theme_.text_padding_x * 2.0f;
-        if (state == WidgetState::Pressed && !ripple_.active) {
+        if (state == WidgetState::Pressed) {
             text_rect.x += theme_.press_offset_x;
             text_rect.y += theme_.press_offset_y;
         }

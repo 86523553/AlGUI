@@ -349,8 +349,6 @@ void ALG_CALL alg_button_get_default_theme(alg_button_theme* out_theme) {
     out_theme->press_offset_x = defaults.press_offset_x;
     out_theme->press_offset_y = defaults.press_offset_y;
     out_theme->text_padding_x = defaults.text_padding_x;
-    out_theme->ripple = to_api(defaults.ripple);
-    out_theme->ripple_duration_ms = defaults.ripple_duration_ms;
 }
 
 int ALG_CALL alg_button_set_theme(alg_widget* widget, const alg_button_theme* theme) {
@@ -375,8 +373,6 @@ int ALG_CALL alg_button_set_theme(alg_widget* widget, const alg_button_theme* th
     t.press_offset_x = theme->press_offset_x;
     t.press_offset_y = theme->press_offset_y;
     t.text_padding_x = theme->text_padding_x >= 0.0f ? theme->text_padding_x : 0.0f;
-    t.ripple = from_api(theme->ripple);
-    t.ripple_duration_ms = theme->ripple_duration_ms;
 
     static_cast<alg::Button*>(w)->set_theme(t);
     return 1;
@@ -482,6 +478,19 @@ void ALG_CALL alg_canvas_fill_ellipse(alg_canvas* canvas, const alg_rect* rect, 
     }
 }
 
+void ALG_CALL alg_canvas_fill_ellipse_gradient(alg_canvas* canvas, const alg_rect* rect,
+                                              alg_color inner, alg_color outer) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->fill_ellipse_gradient(to_rect(*rect), to_color(inner), to_color(outer));
+    }
+}
+
+void ALG_CALL alg_canvas_push_clip_rect(alg_canvas* canvas, const alg_rect* rect) {
+    if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
+        c->push_clip_rect(to_rect(*rect));
+    }
+}
+
 void ALG_CALL alg_canvas_push_clip_round_rect(alg_canvas* canvas, const alg_rect* rect, float radius) {
     if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
         c->push_clip_round_rect(to_rect(*rect), radius);
@@ -583,6 +592,10 @@ const char* ALG_CALL alg_widget_get_text(alg_widget* widget) {
 
 void ALG_CALL alg_widget_request_frame(alg_widget* widget, float delay_ms) {
     if (alg::Widget* w = as_widget(widget)) w->request_frame(delay_ms);
+}
+
+void ALG_CALL alg_widget_invalidate(alg_widget* widget) {
+    if (alg::Widget* w = as_widget(widget)) w->invalidate();
 }
 
 // ---------------------------------------------------------------- 缓动 ----
