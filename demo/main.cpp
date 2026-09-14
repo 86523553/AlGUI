@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 //  AlGUI demo / 无头自检
 //
 //  两条路径都在这个文件里演示：
@@ -1121,7 +1121,7 @@ int main(int argc, char** argv) {
                     ex_nine ? "是" : "否",
                     ex_states ? "是" : "否",
                     hover_state, hover_state == ALG_STATE_HOVER ? "第2格" : "未切换 ✘");
-        const bool extras_ok = extras_registered == 8 && ex_icon != nullptr && ex_nine != nullptr &&
+        const bool extras_ok = extras_registered == 12 && ex_icon != nullptr && ex_nine != nullptr &&
                                ex_states != nullptr && icon_gear != nullptr && btn_skin != nullptr &&
                                btn_states != nullptr && hover_state == ALG_STATE_HOVER;
         std::printf("[AlGUI] 编辑框: 值=\"%s\", 光标=%d 簇, 长度=%d 簇, 修改=%d 次；"

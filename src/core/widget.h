@@ -96,6 +96,11 @@ public:
     /// 深度优先收集可聚焦控件（Tab 导航用）
     void collect_focusable(std::vector<Widget*>& out);
 
+    /// 把自己的孩子裁在自己的矩形内（滚动区 / 圆角卡片用）。
+    /// 默认关闭：子控件画到父矩形外面是常见且有用的（label 溢出、阴影），所以做成 opt-in
+    void set_clip_children(bool clip) noexcept { clip_children_ = clip; }
+    bool clip_children() const noexcept { return clip_children_; }
+
     Window* window() const noexcept { return window_; }
     void    set_window(Window* w) noexcept;
     Engine& engine() const noexcept { return engine_; }
@@ -117,6 +122,8 @@ public:
     /// 控件级事件（局部坐标）。返回 true 表示已处理；
     /// 自定义控件类在这里收全部事件 —— 内置控件也可以按需重写
     virtual bool on_widget_event(const WidgetEventInfo& info) { (void)info; return false; }
+    /// 滚轮投递（窗口坐标）：指针下的控件优先，没认领就沿父链上浮。返回是否有人认领
+    bool deliver_wheel(float x, float y, float notches);
 
     // ---- 动画 ----
     /// 推进动画；返回 true 表示"还需要下一帧"（由 Window 负责续帧）
@@ -162,6 +169,7 @@ protected:
     bool   focusable_ = false;
     bool   focused_ = false;
     bool   focus_visible_ = false;
+    bool   clip_children_ = false;   ///< 把孩子裁在自己的矩形内（滚动区/圆角卡）
     Cursor cursor_ = Cursor::Arrow;
     StyleValues style_values_{};
 

@@ -323,9 +323,17 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 post(cb, ev);
                 return 0;
             case WM_MOUSEWHEEL:
-                ev.kind = EventKind::Wheel;
-                ev.delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
-                post(cb, ev);
+                // 滚轮消息里的坐标是**屏幕**坐标（其它鼠标消息是客户区坐标）——
+                // 必须转成客户区，否则"滚轮投给指针下的控件"会投错人（嵌套滚动区直接失效）
+                {
+                    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                    ::ScreenToClient(hwnd, &pt);
+                    ev.kind = EventKind::Wheel;
+                    ev.x = static_cast<float>(pt.x);
+                    ev.y = static_cast<float>(pt.y);
+                    ev.delta = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
+                    post(cb, ev);
+                }
                 return 0;
             case WM_KEYDOWN: {
                 const Key key = map_vk(wparam);

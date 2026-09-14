@@ -40,6 +40,10 @@ constexpr alg_color kTextDim  {138, 147, 163, 255};   // 次要文字 #8A93A3
 /// 自检定位色块：屏幕实拍靠它在整屏抓图里认出"窗口在哪" —— 屏幕上还有别人的窗口，
 /// 而我们的窗口是 flip-model 表面（GDI 读不到内容），只能这样自己找自己
 constexpr alg_color kMarker   {0, 255, 127, 255};
+/// 列表行的斑马纹（奇数行 / 偶数行）。行的底色由**行容器自己**画（切片 ③ 加的），
+/// 于是"一行"同时是布局单元和视觉单元 —— 不用再往行里套一个面板控件。
+constexpr alg_color kRowOdd   {250, 250, 252, 255};
+constexpr alg_color kRowEven  {244, 245, 247, 255};
 
 // ---- 排版分级（v0.9 ②）----------------------------------------------------
 // 那个 V55 控制台的观感差异**主要来自排版**：正文雅黑、大数字 Bahnschrift、
@@ -82,6 +86,15 @@ alg_widget* g_status_line = nullptr;
 alg_widget* g_toast_line = nullptr;
 alg_window* g_window = nullptr;      ///< 标题栏按钮要用它做窗口动作
 int g_click_count = 0;
+/// 自检采样点要用的矩形（布局结算之后才有值）：网格本身 / 四张卡 / 滚动列表视口
+alg_rect g_grid_rect{};
+alg_rect g_hero_rect{};
+alg_rect g_stat_b_rect{};
+alg_rect g_stat_c_rect{};
+alg_rect g_list_card_rect{};
+alg_rect g_url_card_rect{};
+alg_rect g_list_rect{};
+alg_widget* g_list_view = nullptr;   ///< 自检要往它里面注滚轮
 
 [[maybe_unused]] void ALG_CALL on_any_click(alg_widget* widget, void* user) {
     ++g_click_count;
@@ -337,38 +350,155 @@ int main(int argc, char** argv) {
     alg_window_set_drag_band(window, &drag_band);
     alg_window_set_resize_border(window, 6);
 
-    // ------------------------------------------------------ 内容区：两张卡 ----
-    add_label(root, content_x + 24, kTitleH + 14, 300, 18, "实时跟踪 14 位作者的作品更新", 12.0f,
-              kTextDim);
-    add_panel(root, content_x + 24, kTitleH + 44, 300, 140, kCard, 14.0f);
-    add_panel(root, content_x + 24 + 6, kTitleH + 50, 60, 22, alg_color{238, 238, 252, 255}, 11.0f);
-    add_label(root, content_x + 36, kTitleH + 53, 60, 18, "实时监控", 11.0f,
-              alg_color{67, 56, 202, 255});
-    add_label(root, content_x + 40, kTitleH + 80, 120, 46, "14", 34.0f, kTextMain);
-    add_label(root, content_x + 130, kTitleH + 106, 160, 20, "位作者正在跟踪", 12.0f, kTextDim);
-    add_label(root, content_x + 40, kTitleH + 152, 260, 20, "今日已同步 128 条作品，3 个下载任务进行中",
-              11.0f, kTextDim);
+    // ------------------------------------------------------ 内容区：Bento 网格 ----
+    //  这一块以前是手算绝对坐标（窗口一改尺寸就得重调），现在是**网格容器**：
+    //    * `fill-parent` 让它撑满窗口（减去标题栏/状态栏/侧栏）—— 改尺寸下一帧自动跟上
+    //    * 每张卡用 grid-col / grid-col-span 声明自己占几列几行，位置由容器算
+    //  这就是"那个 demo 手写 g_lay 登记表"换成声明式的地方。
+    const alg_rect content_rect{kSidebarW + 16.0f, kTitleH + 12.0f,
+                                client.w - kSidebarW - 32.0f,
+                                client.h - kTitleH - kStatusH - 24.0f};
+    alg_widget* grid = alg_widget_create_ex(root, ALGUI_CLASS_GRID, &content_rect);
+    alg_widget_set_style_number(grid, ALGUI_STYLE_GRID_COLUMNS, 12.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(grid, ALGUI_STYLE_GAP, 12.0f, ALG_STYLE_ANY_STATE);
+    g_grid_rect = content_rect;
 
-    add_panel(root, content_x + 344, kTitleH + 44, 250, 62, kCard, 14.0f);
-    add_label(root, content_x + 364, kTitleH + 56, 200, 18, "今日新作品", 11.0f, kTextDim);
-    // 大数字单独一套字体 + 半粗：这就是"排版分级"最显眼的那一处（V55 用的是 Bahnschrift）
-    alg_widget* stat1 = add_label(root, content_x + 364, kTitleH + 74, 200, 26, "128", 22.0f, kTextMain);
-    alg_widget_set_font_family(stat1, ALGUI_DASH_DISPLAY_FONT_UTF8);
-    alg_widget_set_font_weight(stat1, 600);
-    add_panel(root, content_x + 344, kTitleH + 122, 250, 62, kCard, 14.0f);
-    add_label(root, content_x + 364, kTitleH + 134, 200, 18, "已下载", 11.0f, kTextDim);
-    alg_widget* stat2 = add_label(root, content_x + 364, kTitleH + 152, 200, 26, "1024", 22.0f, kTextMain);
-    alg_widget_set_font_family(stat2, ALGUI_DASH_DISPLAY_FONT_UTF8);
-    alg_widget_set_font_weight(stat2, 600);
+    /// 卡面矩形：`add_card` 返回的是**卡内列**，它的父控件才是卡本身
+    /// （这里顺手把控件树查询用上了：parent 是 v0.9 ③ 新加的公共 ABI）
+    auto card_rect_of = [](alg_widget* column) -> alg_rect {
+        alg_widget* card = alg_widget_parent(column);
+        return card != nullptr ? alg_widget_get_bounds(card) : alg_rect{0, 0, 0, 0};
+    };
 
-    // 等宽 + 省略号：那个 demo 右侧的"作者链接"块就是这个样子
-    add_panel(root, content_x + 614, kTitleH + 44, 200, 140, kCard, 14.0f);
-    add_label(root, content_x + 628, kTitleH + 56, 172, 18, "作者链接", 11.0f, kTextDim);
-    alg_widget* url = add_label(root, content_x + 628, kTitleH + 80, 172, 18,
-                                "https://www.douyin.com/user/MS4wLjABAAAAH…", 11.0f,
-                                alg_color{79, 70, 229, 255});
-    alg_widget_set_font_family(url, ALGUI_DASH_MONO_FONT_UTF8);   // 路径/链接用等宽
-    alg_widget_set_text_ellipsis(url, 1);                        // 单行裁成 "…"
+    /// 往网格里加一张卡：卡片自己只声明"占第几列、跨几列、第几行"，位置由容器算。
+    /// 每张卡内部再放一个**列容器**（fill-parent + 留白），卡片里的文字都挂在列上 ——
+    /// 于是"卡片被网格挪了"时卡内文字跟着挪，窗口改尺寸整页自动重排（不用手算任何坐标）。
+    auto add_card = [&](float col, float col_span, float row, float height, float margin) -> alg_widget* {
+        const alg_rect r{0.0f, 0.0f, 10.0f, height};
+        alg_widget* card = add_panel(grid, r.x, r.y, r.w, r.h, kCard, 14.0f);
+        if (card == nullptr) return nullptr;
+        alg_widget_set_style_number(card, ALGUI_STYLE_GRID_COL, col, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(card, ALGUI_STYLE_GRID_COL_SPAN, col_span, ALG_STYLE_ANY_STATE);
+        alg_widget_set_style_number(card, ALGUI_STYLE_GRID_ROW, row, ALG_STYLE_ANY_STATE);
+        const alg_rect inner{0.0f, 0.0f, 10.0f, 10.0f};
+        alg_widget* column = alg_widget_create_ex(card, ALGUI_CLASS_COLUMN, &inner);
+        if (column != nullptr) {
+            alg_widget_set_style_number(column, ALGUI_STYLE_FILL_PARENT, 1.0f, ALG_STYLE_ANY_STATE);
+            alg_widget_set_style_number(column, ALGUI_STYLE_FILL_MARGIN, margin, ALG_STYLE_ANY_STATE);
+            alg_widget_set_style_number(column, ALGUI_STYLE_GAP, 4.0f, ALG_STYLE_ANY_STATE);
+        }
+        algui_layout_apply(grid);           // 立刻结算，调用方才能拿到最终坐标
+        return column;                      // 返回"卡内列"，文字往里加
+    };
+
+    /// 往卡内列里加一行文字（宽度交给列容器、高度自己定）
+    auto add_line = [&](alg_widget* column, const char* text, float size, alg_color color,
+                        float height, bool display_font = false, bool dim = false) -> alg_widget* {
+        if (column == nullptr) return nullptr;
+        const alg_rect r{0.0f, 0.0f, 0.0f, height};
+        alg_widget* label = alg_label_create(column, &r, text);
+        if (label == nullptr) return nullptr;
+        alg_widget_set_font_size(label, size);
+        alg_widget_set_text_color(label, color);
+        if (display_font) {
+            alg_widget_set_font_family(label, ALGUI_DASH_DISPLAY_FONT_UTF8);
+            alg_widget_set_font_weight(label, 600);
+        }
+        if (dim) alg_widget_set_text_ellipsis(label, 1);
+        return label;
+    };
+
+    // 主卡：占 5 列（仪表盘的主角）
+    {
+        alg_widget* hero = add_card(0.0f, 5.0f, 0.0f, 150.0f, 16.0f);
+        add_line(hero, "实时监控", 11.0f, alg_color{67, 56, 202, 255}, 18.0f);
+        add_line(hero, "14", 34.0f, kTextMain, 46.0f, /*display*/ true);
+        add_line(hero, "位作者正在跟踪", 12.0f, kTextDim, 20.0f);
+        add_line(hero, "今日已同步 128 条作品，3 个下载任务进行中", 11.0f, kTextDim, 20.0f);
+        g_hero_rect = card_rect_of(hero);      // 自检采样用
+    }
+
+    // 两张小卡：各占 3 列 / 4 列（高度按内容定：18 + 4 + 26 = 48 ≤ 70 - 2*10）
+    {
+        alg_widget* card_b = add_card(5.0f, 3.0f, 0.0f, 70.0f, 10.0f);
+        add_line(card_b, "今日新作品", 11.0f, kTextDim, 18.0f);
+        add_line(card_b, "128", 22.0f, kTextMain, 26.0f, /*display*/ true);
+        g_stat_b_rect = card_rect_of(card_b);
+
+        alg_widget* card_c = add_card(8.0f, 4.0f, 0.0f, 70.0f, 10.0f);
+        add_line(card_c, "已下载", 11.0f, kTextDim, 18.0f);
+        add_line(card_c, "1024", 22.0f, kTextMain, 26.0f, /*display*/ true);
+        g_stat_c_rect = card_rect_of(card_c);
+    }
+
+    // 列表卡（第 2 行，占 9 列）：标题 + **滚动区**（12 行作品，内容比视口高）。
+    // 高度不是拍出来的：内容区总高 - 第 1 行高 - gap = 这一行该占多少，
+    // 于是"窗口多高，列表就多高"—— 用不着再手算一遍坐标。
+    const float row0_h = 150.0f;
+    const float content_h = client.h - kTitleH - kStatusH - 24.0f;
+    const float row1_h = content_h - row0_h - 12.0f;   // 减去两行之间的那一个 gap
+    {
+        alg_widget* list_card = add_card(0.0f, 9.0f, 1.0f, row1_h, 12.0f);
+        add_line(list_card, "作品列表", 13.0f, kTextMain, 22.0f);
+        g_list_card_rect = card_rect_of(list_card);
+
+        // 视口高度自己定，宽度由列容器接管（列容器就是"横向铺满"的块级语义）
+        const alg_rect view_rect{0.0f, 0.0f, 0.0f, row1_h - 24.0f - 22.0f - 4.0f};
+        alg_widget* list_view = alg_widget_create_ex(list_card, ALGUI_CLASS_SCROLL_VIEW, &view_rect);
+        g_list_view = list_view;                                  // 自检要往它里面注滚轮
+        if (list_view != nullptr) {
+            alg_widget_set_style_number(list_view, ALGUI_STYLE_SCROLL_STEP, 40.0f, ALG_STYLE_ANY_STATE);
+            alg_widget_set_style_number(list_view, ALGUI_STYLE_SCROLLBAR_WIDTH, 4.0f, ALG_STYLE_ANY_STATE);
+
+            // 先结算一次：下面要按**视口的真实矩形**把行摆进去 ——
+            // 控件矩形是窗口坐标（不是父相对坐标），所以内容得知道自己从哪儿开始。
+            algui_layout_apply(list_card);
+            const alg_rect view = alg_widget_get_bounds(list_view);
+            g_list_rect = view;                                  // 自检要在绘制前拿它采样
+
+            // 12 行、行距 40、行高 36 → 内容 480 > 视口 186 → 能滚。
+            // 每行是一个**行容器**（负责排名字与状态），斑马纹由容器自己画（设了 background 就铺底）。
+            for (int i = 0; i < 12; ++i) {
+                const alg_rect row_rect{view.x, view.y + static_cast<float>(i) * 40.0f,
+                                        view.w - 10.0f, 36.0f};
+                alg_widget* row = alg_widget_create_ex(list_view, ALGUI_CLASS_ROW, &row_rect);
+                if (row == nullptr) continue;
+                alg_widget_set_style_number(row, ALGUI_STYLE_GAP, 8.0f, ALG_STYLE_ANY_STATE);
+                // 行内留白 9：行容器会把孩子的高度撑满自己，靠这个内缩把文字放回中间
+                alg_widget_set_style_number(row, ALGUI_STYLE_GRID_PADDING, 9.0f, ALG_STYLE_ANY_STATE);
+                alg_widget_set_style_color_all(row, ALG_STYLE_BACKGROUND,
+                                               i % 2 == 0 ? kRowOdd : kRowEven);
+
+                char name[64];
+                std::snprintf(name, sizeof(name), "#%02d 演示作品", i + 1);
+                const alg_rect name_rect{0.0f, 0.0f, 160.0f, 18.0f};
+                alg_widget* label = alg_label_create(row, &name_rect, name);
+                alg_widget_set_font_size(label, 12.0f);
+                alg_widget_set_text_color(label, kTextMain);
+                const alg_rect state_rect{0.0f, 0.0f, 120.0f, 18.0f};
+                alg_widget* state = alg_label_create(row, &state_rect, i % 3 == 0 ? "监控中" : "等待中");
+                alg_widget_set_font_size(state, 11.0f);
+                alg_widget_set_text_color(state, i % 3 == 0 ? alg_color{22, 163, 74, 255} : kTextDim);
+            }
+        }
+    }
+
+    // 右下的"作者链接"卡（第 2 行，占 3 列）：等宽 + 省略号
+    {
+        alg_widget* url_card = add_card(9.0f, 3.0f, 1.0f, row1_h, 14.0f);
+        g_url_card_rect = card_rect_of(url_card);
+        add_line(url_card, "作者链接", 11.0f, kTextDim, 18.0f);
+        alg_widget* url = add_line(url_card, "https://www.douyin.com/user/MS4wLjABAAAAH7xQ2mVv9k1pLdT3nR8sYcZbWq",
+                                   11.0f, alg_color{79, 70, 229, 255}, 18.0f);
+        if (url != nullptr) {
+            alg_widget_set_font_family(url, ALGUI_DASH_MONO_FONT_UTF8);   // 路径/链接用等宽
+            alg_widget_set_text_ellipsis(url, 1);                        // 单行裁成 "…"
+        }
+    }
+
+    // 布局是"绘制时结算"的，但自检要在绘制之前就拿到正确坐标（像素采样要用），
+    // 所以这里显式整棵子树结算一次 —— 这就是 algui_layout_apply 存在的意义。
+    algui_layout_apply(root);
 
     // ------------------------------------------------------------ 状态栏 ----
     add_panel(root, content_x, client.h - kStatusH, content_w, 1, kLine, 0.0f);
@@ -601,6 +731,25 @@ int main(int argc, char** argv) {
                               "实拍：窗口中心是画布色", hex(at(ox + win_w / 2, oy + win_h / 2)) +
                               " vs " + hex(kCanvas));
 
+                        // 切片 ③ 的像素证据：网格算出来的卡片与滚动列表的行**真的画在了那儿**。
+                        // 采样点取行内右侧的空白处（躲开文字），两种斑马纹各自出现一次 ——
+                        // 颜色不同，所以"行距 40 / 行高 36 / 斑马纹交替"这三件事同时被验到。
+                        if (g_hero_rect.w > 0.0f) {
+                            const int hx = ox + static_cast<int>(g_hero_rect.x + g_hero_rect.w * 0.5f);
+                            const int hy = oy + static_cast<int>(g_hero_rect.y + g_hero_rect.h - 12);
+                            check(same(at(hx, hy), kCard, 4),
+                                  "实拍：网格主卡内部是卡片白（Bento 网格把卡摆到了算出来的位置）",
+                                  hex(at(hx, hy)) + " vs " + hex(kCard));
+                        }
+                        if (g_list_rect.w > 0.0f) {
+                            const int lx = ox + static_cast<int>(g_list_rect.x + g_list_rect.w - 60.0f);
+                            const int ly1 = oy + static_cast<int>(g_list_rect.y + 50.0f);   // 第 2 行
+                            const int ly2 = oy + static_cast<int>(g_list_rect.y + 90.0f);   // 第 3 行
+                            check(same(at(lx, ly1), kRowEven, 4) && same(at(lx, ly2), kRowOdd, 4),
+                                  "实拍：滚动列表里相邻两行的斑马纹颜色不同（行距 40 / 行高 36 生效）",
+                                  hex(at(lx, ly1)) + " / " + hex(at(lx, ly2)));
+                        }
+
                         const int corner_pref = dwm_corner_round();
                         if (corner_pref == 2) {          // DWMWCP_ROUND：系统支持圆角
                             const alg_color corner = at(ox + 1, oy + 1);
@@ -617,7 +766,65 @@ int main(int argc, char** argv) {
         }            // if (window_test)
 #endif
 
-        // 5) 离屏渲染 + 像素（离屏路径没有 DWM，圆角/投影只在窗口路径上验）
+        // 5) Bento 网格 + 滚动列表（切片 ③）：这几条是"改尺寸不用重算坐标"的判据
+        {
+            const float gap = 12.0f;
+            const float tiled = g_hero_rect.w + g_stat_b_rect.w + g_stat_c_rect.w + gap * 2.0f;
+            check(std::fabs(tiled - g_grid_rect.w) < 0.01f,
+                  "第一行三张卡（跨 5+3+4=12 列）正好铺满网格宽度（不留缝、不溢出）",
+                  std::to_string(static_cast<int>(tiled)) + " vs " +
+                      std::to_string(static_cast<int>(g_grid_rect.w)));
+            check(g_hero_rect.x == g_grid_rect.x && g_hero_rect.y == g_grid_rect.y,
+                  "主卡落在网格原点（位置是容器算的，不是手填的）");
+            check(g_stat_b_rect.x == g_hero_rect.x + g_hero_rect.w + gap,
+                  "第二张卡紧跟在主卡右边一个 gap 处（跨列数换了位置自动跟着换）",
+                  std::to_string(static_cast<int>(g_stat_b_rect.x)));
+            check(g_list_card_rect.y == g_hero_rect.y + g_hero_rect.h + gap,
+                  "第 2 行的卡片在第 1 行下方一个 gap 处（行高由卡片自己声明）",
+                  std::to_string(static_cast<int>(g_list_card_rect.y)));
+            const float tiled2 = g_list_card_rect.w + g_url_card_rect.w + gap;
+            check(std::fabs(tiled2 - g_grid_rect.w) < 0.01f &&
+                      std::fabs(g_url_card_rect.x - (g_list_card_rect.x + g_list_card_rect.w + gap)) <
+                          0.01f,
+                  "第 2 行两张卡（跨 9+3=12 列）也正好铺满",
+                  std::to_string(static_cast<int>(tiled2)) + " vs " +
+                      std::to_string(static_cast<int>(g_grid_rect.w)) + "，右卡 x=" +
+                      std::to_string(static_cast<int>(g_url_card_rect.x)));
+
+            // 滚动列表：滚轮 → 偏移 → **行真的跟着移动了**（不是只改了个数）
+            alg_widget* row0 = alg_widget_child_at(g_list_view, 0);
+            const alg_rect r0 = alg_widget_get_bounds(row0);
+            const float content = algui_scroll_view_content_height(g_list_view);
+            check(std::fabs(r0.y - g_list_rect.y) < 0.01f &&
+                      std::fabs(r0.w - (g_list_rect.w - 10.0f)) < 0.01f,
+                  "列表首行贴着视口顶部，宽度按视口给（行距 40 / 行高 36）",
+                  std::to_string(static_cast<int>(r0.y)) + " vs " +
+                      std::to_string(static_cast<int>(g_list_rect.y)) + "，" +
+                      std::to_string(static_cast<int>(r0.w)) + " 宽（视口 " +
+                      std::to_string(static_cast<int>(g_list_rect.w)) + "）");
+            check(content > g_list_rect.h, "内容比视口高（所以能滚）",
+                  std::to_string(static_cast<int>(content)) + " vs " +
+                      std::to_string(static_cast<int>(g_list_rect.h)));
+
+            const float cx = g_list_rect.x + 40.0f;
+            const float cy = g_list_rect.y + g_list_rect.h * 0.5f;
+            alg_window_inject_wheel(window, cx, cy, -1.0f);     // 往下滚一格
+            const alg_rect r0_after = alg_widget_get_bounds(row0);
+            check(algui_scroll_view_offset(g_list_view) == 40.0f && r0_after.y == r0.y - 40.0f,
+                  "滚轮下滚一格 → 内容整体上移 40（滚动步长来自样式属性）",
+                  std::to_string(static_cast<int>(r0_after.y)));
+
+            alg_window_inject_wheel(window, cx, cy, -100.0f);   // 滚过头
+            check(algui_scroll_view_offset(g_list_view) == content - g_list_rect.h,
+                  "滚到底被夹住（偏移 = 内容高 - 视口高）",
+                  std::to_string(algui_scroll_view_offset(g_list_view)));
+            alg_window_inject_wheel(window, cx, cy, 100.0f);
+            check(algui_scroll_view_offset(g_list_view) == 0.0f &&
+                      alg_widget_get_bounds(row0).y == g_list_rect.y,
+                  "往回滚到底也夹住（首行回到视口顶部）");
+        }
+
+        // 6) 离屏渲染 + 像素（离屏路径没有 DWM，圆角/投影只在窗口路径上验）
         const char* output = "algui_dashboard.png";
         const int rendered = alg_window_render_to_png(window, output, 0, 0);
         check(rendered == 1, "离屏渲染成功", output);

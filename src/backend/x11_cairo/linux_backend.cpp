@@ -1044,6 +1044,15 @@ void X11Platform::dispatch(XEvent& ev) {
                 out.y = static_cast<float>(ev.xcrossing.y);
                 break;
             case ButtonPress:
+                // 4/5 号按钮就是滚轮的上下（6/7 是横向滚轮，本项目先不接）：
+                // X11 把滚轮当按钮发，所以必须**在**"只认 Button1"那道判断之前处理
+                if (ev.xbutton.button == 4 || ev.xbutton.button == 5) {
+                    out.kind = EventKind::Wheel;
+                    out.x = static_cast<float>(ev.xbutton.x);
+                    out.y = static_cast<float>(ev.xbutton.y);
+                    out.delta = (ev.xbutton.button == 4) ? 1.0f : -1.0f;   // 正 = 向上/向前
+                    break;
+                }
                 if (ev.xbutton.button != Button1) return;
                 // 无边框窗口的拖拽带：有 WM 就发 _NET_WM_MOVERESIZE 请它拖（平稳、带吸附），
                 // 没有 WM（Xvfb）就自己记下起点，靠 MotionNotify 手动 XMoveWindow。

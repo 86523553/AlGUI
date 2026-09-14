@@ -155,6 +155,11 @@ add_executable(algui_controls_test tests/extras/controls_test.cpp)
 target_include_directories(algui_controls_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(algui_controls_test PRIVATE algui)
 
+# 第三批：滚轮投递（含父链上浮）+ 滚动区 + 行/列/网格布局容器
+add_executable(algui_layout_test tests/extras/layout_test.cpp)
+target_include_directories(algui_layout_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_layout_test PRIVATE algui)
+
 # 排版分级：字体族/字重/字号/省略号（v0.9 ②）
 # 判据是**测量宽度**而不是属性读回 —— 只读回属性的话，后端把 family 丢掉也能过
 add_executable(algui_typography_test tests/core/typography_test.cpp)

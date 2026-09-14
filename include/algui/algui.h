@@ -251,6 +251,9 @@ ALG_API void ALG_CALL alg_window_inject_key(alg_window* window, alg_key key, int
    "字符真的进了控件"这条链路，而不是只覆盖控件自己的插入逻辑。 */
 ALG_API void ALG_CALL alg_window_inject_text(alg_window* window, const char* text_utf8);
 ALG_API void ALG_CALL alg_window_inject_tick(alg_window* window, float dt_ms);
+/* 注入滚轮（格数，正 = 向上/向前；窗口坐标）。无头自检里滚不了轮，靠它覆盖
+   "滚轮 → 指针下的控件 → 没人认领就上浮"这条链路 */
+ALG_API void ALG_CALL alg_window_inject_wheel(alg_window* window, float x, float y, float notches);
 
 /* ==========================================================================
  *  下面这一整段是"不改内核就能扩控件"所需要的全部东西
@@ -324,7 +327,12 @@ typedef enum alg_widget_event {
        XCGUI 用 XE_FOCUS/XE_KILLFOCUS，都是同一个位置的东西。
        时序：FocusOut 时 focused() 已经是 0，FocusIn 时已经是 1（先改状态再投事件）。 */
     ALG_WE_FOCUS_IN,
-    ALG_WE_FOCUS_OUT
+    ALG_WE_FOCUS_OUT,
+    /* 滚轮（v0.9 ③ 追加）：info->delta 是**格数**（正 = 向上/向前），info->x/y 是局部坐标。
+       投递规则：先给指针下的那个控件；**它返回 0 就沿父链上浮**，直到有控件认领 ——
+       嵌套滚动区（卡片里再放一个可滚动的列表）靠这条才不会"滚外面那层"。
+       与 ALG_WE_TICK 共用 delta 字段：Tick 是毫秒，Wheel 是格数。 */
+    ALG_WE_WHEEL
 } alg_widget_event;
 
 typedef struct alg_widget_event_info {
@@ -362,6 +370,19 @@ ALG_API alg_widget* ALG_CALL alg_widget_create_ex(alg_widget* parent, const char
                                                  const alg_rect* rect);
 /* 每实例私有数据（大小 = 类定义里的 user_data_size），自定义控件在这里放自己的状态 */
 ALG_API void*       ALG_CALL alg_widget_user_data(alg_widget* widget);
+/* ---- 控件树查询（v0.9 ③）----------------------------------------------
+   为什么需要它：扩展控件（滚动区、布局容器、单选组）都得**看到自己的孩子**才能干活 ——
+   滚动区要把孩子整体平移、布局容器要按规则摆孩子、单选组要知道同组有谁。
+   没有这两个函数，这些东西只能靠 extras 里的全局表 + 自己记账，生命周期会很难管
+   （引擎销毁、控件销毁都要手动同步）。返回的是普通 alg_widget 句柄，照样过句柄表校验。
+   顺序 = 添加顺序；越界返回 NULL。 */
+ALG_API int32_t     ALG_CALL alg_widget_child_count(alg_widget* widget);
+ALG_API alg_widget* ALG_CALL alg_widget_child_at(alg_widget* widget, int32_t index);
+/* 父控件；根控件（窗口的那一层）返回 NULL */
+ALG_API alg_widget* ALG_CALL alg_widget_parent(alg_widget* widget);
+/* 把孩子裁在自己的矩形内（圆角容器、滚动区用）。默认关闭：不裁时子控件可以画到外面
+   （label 溢出、阴影这类"故意的越界"很常见，所以做成 opt-in 而不是默认行为） */
+ALG_API void        ALG_CALL alg_widget_set_clip_children(alg_widget* widget, int clip);
 ALG_API alg_rect    ALG_CALL alg_widget_get_bounds(alg_widget* widget);
 ALG_API const char* ALG_CALL alg_widget_get_text(alg_widget* widget);
 /* 让控件要下一帧（动画）—— 内部用平台定时器/select 超时驱动 */

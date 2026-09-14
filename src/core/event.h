@@ -94,7 +94,11 @@ enum class WidgetEventKind {
     /// 焦点进/出：覆盖所有聚焦来源（点击 / Tab / 程序化 set_focus），
     /// 文本类控件靠它启停光标闪烁。投递前先改好 focused() 状态。
     FocusIn,
-    FocusOut
+    FocusOut,
+    /// 滚轮：info.delta 为**格数**（正 = 向上/向前，一格 = 1.0），info.x/y 为指针的局部坐标。
+    /// 与 Tick 共用 delta 字段：Tick 是毫秒，Wheel 是格数，按事件类型区分（注释里写清了）。
+    /// 投递规则：先给指针下那个控件，**没人处理就沿父链上浮**（嵌套滚动区靠这条）。
+    Wheel
 };
 
 struct WidgetEventInfo {

@@ -60,7 +60,7 @@ int32_t run_checks() {
     alg_widget* root = alg_window_root(window);
 
     const int32_t registered = algui_extras_register(engine);
-    check(registered == 8, "扩展控件类注册 8 个", std::to_string(registered));
+    check(registered == 12, "扩展控件类注册 12 个（含第三批的滚动与布局）", std::to_string(registered));
 
     // =====================================================================
     //  复选框

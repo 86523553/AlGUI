@@ -206,7 +206,8 @@ int run_checks() {
 
     // ---- 扩展控件的注册（编辑框就在这一批里，内核没有它的任何代码） ----
     const int32_t registered = algui_extras_register(engine);
-    check(registered == 8, "扩展控件类注册 8 个（编辑框 + 第二批 5 个 + 图标/图片按钮）",
+    check(registered == 12,
+          "扩展控件类注册 12 个（图标/图片 · 编辑框 · 第二批 5 个 · 滚动与布局 4 个）",
           std::to_string(registered));
 
     // ---- 1) 最小回显控件：字符输入真的投给了焦点控件 ----

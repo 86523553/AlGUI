@@ -333,8 +333,7 @@ void Window::handle_pointer_up(float x, float y) {
     invalidate();
 }
 
-void Window::handle_key_down(Key key, bool shift) {
-    // 先给焦点控件机会处理（返回非 0 = 已处理，走 ExDUIR 的 proc 语义）
+void Window::handle_key_down(Key key, bool shift) {    // 先给焦点控件机会处理（返回非 0 = 已处理，走 ExDUIR 的 proc 语义）
     if (focus_ != nullptr) {
         WidgetEventInfo info;
         info.kind = WidgetEventKind::KeyDown;
@@ -362,6 +361,13 @@ void Window::handle_key_down(Key key, bool shift) {
         default:
             break;
     }
+}
+
+/// 滚轮：交给指针下那个控件，没人认领就沿父链上浮（嵌套滚动区靠这条）。
+/// 没有控件认领也不算错误 —— 只是"这一滚没人要"。
+void Window::handle_wheel(float x, float y, float notches) {
+    if (!root_ || notches == 0.0f) return;
+    root_->deliver_wheel(x, y, notches);
 }
 
 /// 字符输入：只投给焦点控件。
@@ -406,9 +412,10 @@ void Window::on_event(const Event& ev) {
         case EventKind::PointerUp:    handle_pointer_up(ev.x, ev.y); break;
         case EventKind::KeyDown:      handle_key_down(ev.key, ev.shift); break;
         case EventKind::TextInput:    handle_text_input(ev.text_utf8); break;
+        case EventKind::Wheel:        handle_wheel(ev.x, ev.y, ev.delta); break;
         case EventKind::Timer:        advance_animation(ev.delta > 0.0f ? ev.delta : 16.0f); break;
         case EventKind::Close:        engine_.quit(); break;
-        default:                      break;      // Wheel / Focus / DPI：v0.3 再接
+        default:                      break;      // Focus / DPI：v0.3 再接
     }
 }
 
@@ -432,6 +439,10 @@ void Window::inject_text(const char* text_utf8) {
 
 void Window::inject_tick(float dt_ms) {
     advance_animation(dt_ms);
+}
+
+void Window::inject_wheel(float x, float y, float notches) {
+    handle_wheel(x, y, notches);
 }
 
 // ---------------------------------------------------------------- 离屏 ----

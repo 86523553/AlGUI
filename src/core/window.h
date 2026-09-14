@@ -83,6 +83,7 @@ public:
     void inject_mouse(int evt, float x, float y);
     void inject_key(Key key, bool shift);
     void inject_text(const char* text_utf8);
+    void inject_wheel(float x, float y, float notches);
     void inject_tick(float dt_ms);
 
     // ---- WindowCallbacks：单一入口 ----
@@ -101,6 +102,8 @@ private:
     void handle_pointer_down(float x, float y);
     void handle_pointer_up(float x, float y);
     void handle_key_down(Key key, bool shift);
+    /// 滚轮（指针下的控件优先，没人认领就沿父链上浮）
+    void handle_wheel(float x, float y, float notches);
     /// 字符输入（只投给焦点控件）
     void handle_text_input(const char* text_utf8);
     void advance_animation(float dt_ms);

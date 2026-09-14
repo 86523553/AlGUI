@@ -30,6 +30,11 @@ extern "C" {
 #define ALGUI_CLASS_PROGRESS_BAR "algui.progress_bar"
 #define ALGUI_CLASS_SLIDER       "algui.slider"
 #define ALGUI_CLASS_GROUP_BOX    "algui.group_box"
+/* 第三批（v0.9 ③）：滚动与布局 —— 界面一复杂就绕不开的两样 */
+#define ALGUI_CLASS_SCROLL_VIEW  "algui.scroll_view"
+#define ALGUI_CLASS_COLUMN       "algui.column"
+#define ALGUI_CLASS_ROW          "algui.row"
+#define ALGUI_CLASS_GRID         "algui.grid"
 
 /* 注册全部扩展控件类；返回注册成功的个数（引擎销毁前调用一次即可） */
 ALG_API int32_t ALG_CALL algui_extras_register(alg_engine* engine);
@@ -165,6 +170,49 @@ ALG_API void  ALG_CALL algui_slider_on_change(alg_widget* widget, algui_slider_c
 
 /* ---- 分组框（纯容器：标题就是控件文本，转给它即可） ---------------------- */
 /* 它没有自己的 API：alg_widget_set_text 设标题、子控件照常加在它里面（嵌套容器） */
+
+/* ==========================================================================
+ *  第三批扩展控件：滚动与布局（v0.9 ③）
+ *
+ *  为什么是这两样：那个 demo 的界面一复杂，立刻撞上两个问题 ——
+ *  ① 内容比视口高（表格、卡片流、链接块），要能滚；② 整页靠手算绝对坐标，
+ *  窗口一改尺寸就得从头调（它自己也吐槽"对话框改尺寸要重算所有控件"）。
+ *
+ *  布局容器**在绘制时结算**（幂等、不依赖尺寸变化通知）：每次绘制都按规则摆一遍孩子，
+ *  所以容器自己的尺寸一旦变化（包括"撑满父控件"），下一帧就自动跟上。
+ *  `algui_layout_apply` 是给测试与"立刻要正确坐标"的场合用的显式入口。
+ * ========================================================================*/
+#define ALGUI_STYLE_GAP             "gap"              /* 数：子项间距，默认 8 */
+#define ALGUI_STYLE_FILL_PARENT     "fill-parent"      /* 数：非 0 = 自己撑满父控件（四周留 fill-margin） */
+#define ALGUI_STYLE_FILL_MARGIN     "fill-margin"      /* 数：撑满时的四周留白，默认 0 */
+#define ALGUI_STYLE_SCROLL_STEP     "scroll-step"      /* 数：滚轮一格滚多少像素，默认 48 */
+#define ALGUI_STYLE_SCROLLBAR_WIDTH "scrollbar-width"  /* 数：滚动条宽度，默认 4；0 = 不画 */
+#define ALGUI_STYLE_SCROLLBAR_COLOR "scrollbar-color"  /* 色：滚动条颜色 */
+#define ALGUI_STYLE_GRID_COLUMNS    "grid-columns"     /* 数：网格列数，默认 12 */
+#define ALGUI_STYLE_GRID_COL        "grid-col"         /* 数：第几列（0 基），默认 0 */
+#define ALGUI_STYLE_GRID_ROW        "grid-row"         /* 数：第几行（0 基），默认 0 */
+#define ALGUI_STYLE_GRID_COL_SPAN   "grid-col-span"    /* 数：跨几列，默认 1 */
+#define ALGUI_STYLE_GRID_ROW_SPAN   "grid-row-span"    /* 数：跨几行，默认 1 */
+#define ALGUI_STYLE_GRID_ROW_HEIGHT "grid-row-height"  /* 数：行高，0 = 由该行最高的孩子决定 */
+#define ALGUI_STYLE_GRID_PADDING    "grid-padding"     /* 数：网格内边距，默认 0 */
+
+/* 立刻结算一次布局（绘制时也会自动结算；这个是给"马上要拿正确坐标"的场合） */
+ALG_API void ALG_CALL algui_layout_apply(alg_widget* widget);
+
+/* ---- 滚动区（algui.scroll_view）---------------------------------------
+   孩子按**窗口坐标**摆放（和别的控件一样，不是父相对坐标）；滚动区负责整体平移、
+   裁剪、画细滚动条。滚动区自己被布局挪走时，里面的孩子按差值跟着挪；但**这一轮新加
+   进来的孩子不吃这个差值** —— 最顺手的写法是：先让容器把滚动区摆好（布局里结算），
+   再按它的实际矩形往里塞内容。
+   滚轮：指针下的控件先收，没人认领就上浮到这里；滚到两端还继续滚会返回 0 → 交给父级。 */
+ALG_API float ALG_CALL algui_scroll_view_offset(alg_widget* widget);
+ALG_API void  ALG_CALL algui_scroll_view_set_offset(alg_widget* widget, float offset);
+/* 内容高度（由孩子的最大下边界算出来；可用 content-height 属性覆盖，比如内容还没建全时） */
+ALG_API float ALG_CALL algui_scroll_view_content_height(alg_widget* widget);
+/* 滚到某个孩子可见（bring-into-view）：返回是否真的滚动了 */
+ALG_API int   ALG_CALL algui_scroll_view_scroll_to(alg_widget* widget, alg_widget* child);
+/* 内容高度用样式属性覆盖（<=0 表示"按孩子算"） */
+#define ALGUI_STYLE_CONTENT_HEIGHT  "content-height"
 
 #ifdef __cplusplus
 } /* extern "C" */

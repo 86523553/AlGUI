@@ -12,6 +12,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -1346,6 +1347,396 @@ int32_t ALG_CALL group_box_proc(alg_widget* self, int32_t event,
     }
 }
 
+// ===========================================================================
+//  第三批扩展控件：滚动与布局（v0.9 ③）
+//
+//  两者都是**纯 extras**：只用公共 ABI（控件树查询、set_bounds、wheel 事件、裁剪开关）。
+//  内核为此新增的只有三件通用的东西：滚轮事件（含父链上浮）、控件树查询
+//  （parent/child_count/child_at）、"把孩子裁在自己矩形内"的开关。
+//
+//  一个共同的设计选择：**布局在绘制时结算**（幂等）。
+//  好处是容器不需要监听尺寸变化 —— 自己的矩形一变，下一帧摆出来的就是新的；
+//  "撑满父控件"这种自适应也就自然成立（而不像那个 demo 那样靠一张手算的坐标表）。
+// ===========================================================================
+
+/// 布局容器的公共部分：把样式属性读成一句话
+struct LayoutSpec {
+    float gap = 8.0f;
+    float pad = 0.0f;
+    bool  fill_parent = false;
+    float fill_margin = 0.0f;
+};
+
+LayoutSpec layout_spec_of(alg_widget* widget, float default_gap, float default_pad) {
+    LayoutSpec spec;
+    spec.gap = style_num(widget, ALGUI_STYLE_GAP, default_gap);
+    spec.pad = style_num(widget, ALGUI_STYLE_GRID_PADDING, default_pad);
+    spec.fill_parent = style_num(widget, ALGUI_STYLE_FILL_PARENT, 0.0f) != 0.0f;
+    spec.fill_margin = style_num(widget, ALGUI_STYLE_FILL_MARGIN, 0.0f);
+    return spec;
+}
+
+/// "撑满父控件"：把容器自己的矩形对齐到父矩形（减掉留白）。
+/// 这是最朴素的"自适应"：窗口一改尺寸 → 父矩形变了 → 下一帧绘制时这里就跟上了。
+/// 它替掉的正是那个 demo 里"改尺寸要重算所有控件"的手工活。
+void apply_fill_parent(alg_widget* widget, const LayoutSpec& spec) {
+    if (!spec.fill_parent) return;
+    alg_widget* parent = alg_widget_parent(widget);
+    if (parent == nullptr) return;
+    const alg_rect p = alg_widget_get_bounds(parent);
+    const float m = spec.fill_margin;
+    const alg_rect want{p.x + m, p.y + m, p.w - m * 2.0f, p.h - m * 2.0f};
+    const alg_rect now = alg_widget_get_bounds(widget);
+    if (now.x == want.x && now.y == want.y && now.w == want.w && now.h == want.h) return;
+    alg_widget_set_bounds(widget, &want);
+}
+
+/// 容器也能当"底板"：设了 `background` 就铺一层圆角底，没设就完全透明（和以前一模一样）。
+/// 为什么要有它：滚动区里的**行**是行容器（负责排孩子），可"行的斑马纹、选中底色"总得有人画 ——
+/// 让容器画自己那一层，一行就同时是布局单元和视觉单元，不必再往行里套一个面板控件。
+/// 这与 ExDUIR "每个控件都得自己画背景"的做法同向，只是这里不设属性就什么都不画。
+void paint_container_background(alg_widget* self, alg_canvas* canvas) {
+    if (canvas == nullptr) return;
+    const int32_t slot = alg_widget_get_state(self);
+    const int32_t index = (slot >= 0 && slot < ALG_STATE_COUNT) ? slot : ALG_STATE_NORMAL;
+    const alg_color bg = alg_widget_style_color(self, ALG_STYLE_BACKGROUND, alg_color{0, 0, 0, 0},
+                                                index);
+    if (bg.a == 0) return;
+    const alg_rect body = alg_widget_get_bounds(self);
+    alg_canvas_fill_round_rect(canvas, &body, style_num(self, ALG_STYLE_BORDER_RADIUS, 0.0f), bg);
+}
+
+// ---- 行 / 列容器 -----------------------------------------------------------
+//  孩子保持自己的高度（列）或宽度（行），容器只负责排序与间距 —— 简单、可预测，
+//  和 CSS 的 flex 相比少了"谁伸缩"的规则，所以另给了一个 fill-parent 让容器自己跟着父走。
+enum class FlowAxis { Vertical, Horizontal };
+
+bool flow_layout(alg_widget* widget, FlowAxis axis) {
+    const LayoutSpec spec = layout_spec_of(widget, 8.0f, 0.0f);
+    apply_fill_parent(widget, spec);
+    const alg_rect body = alg_widget_get_bounds(widget);
+    const int32_t count = alg_widget_child_count(widget);
+
+    float cursor = (axis == FlowAxis::Vertical ? body.y : body.x) + spec.pad;
+    for (int32_t i = 0; i < count; ++i) {
+        alg_widget* child = alg_widget_child_at(widget, i);
+        if (child == nullptr) continue;
+        alg_rect r = alg_widget_get_bounds(child);
+        if (axis == FlowAxis::Vertical) {
+            r.x = body.x + spec.pad;
+            r.y = cursor;
+            // 列容器的语义就是"横向铺满"（像 CSS 的块级元素）：宽度由容器说了算，孩子只保留高度。
+            // 行容器同理（高度铺满、宽度自己定）—— 这样"容器变宽/变高，孩子自动跟上"才是免费的。
+            r.w = body.w - spec.pad * 2.0f;
+            cursor += r.h + spec.gap;
+        } else {
+            r.x = cursor;
+            r.y = body.y + spec.pad;
+            r.h = body.h - spec.pad * 2.0f;
+            cursor += r.w + spec.gap;
+        }
+        alg_widget_set_bounds(child, &r);
+    }
+    return true;
+}
+
+/// 布局容器的状态只有一个魔数：`algui_layout_apply` 靠它按类分派（与别的扩展控件同一套做法）
+struct LayoutState { uint32_t magic = 0; };
+constexpr uint32_t kColumnMagic = 0x434F4C4Du;   // 'COLM'
+constexpr uint32_t kRowMagic    = 0x524F5721u;   // 'ROW!'
+constexpr uint32_t kGridMagic   = 0x47524421u;   // 'GRD!'
+
+int32_t ALG_CALL column_proc(alg_widget* self, int32_t event,
+                             const alg_widget_event_info* info, void* /*user*/) {
+    switch (event) {
+        case ALG_WE_INIT:
+            if (auto* st = static_cast<LayoutState*>(alg_widget_user_data(self))) st->magic = kColumnMagic;
+            alg_widget_set_clip_children(self, 1);
+            return 1;
+        case ALG_WE_PAINT:
+            paint_container_background(self, info->canvas);
+            return flow_layout(self, FlowAxis::Vertical) ? 1 : 0;
+        case ALG_WE_TICK:
+            return flow_layout(self, FlowAxis::Vertical) ? 1 : 0;
+        default:
+            (void)info;
+            return 0;
+    }
+}
+
+int32_t ALG_CALL row_proc(alg_widget* self, int32_t event,
+                          const alg_widget_event_info* info, void* /*user*/) {
+    switch (event) {
+        case ALG_WE_INIT:
+            if (auto* st = static_cast<LayoutState*>(alg_widget_user_data(self))) st->magic = kRowMagic;
+            alg_widget_set_clip_children(self, 1);
+            return 1;
+        case ALG_WE_PAINT:
+            paint_container_background(self, info->canvas);
+            return flow_layout(self, FlowAxis::Horizontal) ? 1 : 0;
+        case ALG_WE_TICK:
+            return flow_layout(self, FlowAxis::Horizontal) ? 1 : 0;
+        default:
+            (void)info;
+            return 0;
+    }
+}
+
+// ---- 网格容器（Bento 网格就是它）------------------------------------------
+//  `grid-columns` 列 + 每个孩子的 grid-col/row/span；行高可以用 grid-row-height 固定，
+//  也可以留 0 让该行最高的孩子决定 —— 那个 demo 的卡片墙两种都用到了。
+bool grid_layout(alg_widget* widget) {
+    const LayoutSpec spec = layout_spec_of(widget, 8.0f, 0.0f);
+    apply_fill_parent(widget, spec);
+    const alg_rect body = alg_widget_get_bounds(widget);
+
+    int32_t columns = static_cast<int32_t>(style_num(widget, ALGUI_STYLE_GRID_COLUMNS, 12.0f) + 0.5f);
+    if (columns < 1) columns = 1;
+    const float row_height_fixed = style_num(widget, ALGUI_STYLE_GRID_ROW_HEIGHT, 0.0f);
+    const float inner_w = body.w - spec.pad * 2.0f;
+    const float col_w = (inner_w - spec.gap * static_cast<float>(columns - 1)) /
+                        static_cast<float>(columns);
+
+    const int32_t count = alg_widget_child_count(widget);
+
+    // 先量每一行需要多高（固定行高时跳过），再摆 —— 两遍走完，避免"后面的孩子把前面的挤下去"
+    std::vector<float> row_heights;
+    for (int32_t i = 0; i < count; ++i) {
+        alg_widget* child = alg_widget_child_at(widget, i);
+        if (child == nullptr) continue;
+        const int32_t row = static_cast<int32_t>(style_num(child, ALGUI_STYLE_GRID_ROW, 0.0f) + 0.5f);
+        const int32_t span = static_cast<int32_t>(style_num(child, ALGUI_STYLE_GRID_ROW_SPAN, 1.0f) + 0.5f);
+        if (row < 0) continue;
+        if (static_cast<size_t>(row) >= row_heights.size()) row_heights.resize(static_cast<size_t>(row) + 1, 0.0f);
+        if (row_height_fixed > 0.0f) {
+            for (int32_t s = 0; s < (span > 0 ? span : 1); ++s) {
+                const size_t r = static_cast<size_t>(row + s);
+                if (r >= row_heights.size()) row_heights.resize(r + 1, 0.0f);
+                row_heights[r] = row_height_fixed;
+            }
+            continue;
+        }
+        const float h = alg_widget_get_bounds(child).h;
+        if (h > row_heights[static_cast<size_t>(row)]) row_heights[static_cast<size_t>(row)] = h;
+    }
+
+    std::vector<float> row_top(row_heights.size() + 1, 0.0f);
+    for (size_t r = 0; r < row_heights.size(); ++r) {
+        row_top[r + 1] = row_top[r] + row_heights[r] + spec.gap;
+    }
+
+    for (int32_t i = 0; i < count; ++i) {
+        alg_widget* child = alg_widget_child_at(widget, i);
+        if (child == nullptr) continue;
+        const int32_t col = static_cast<int32_t>(style_num(child, ALGUI_STYLE_GRID_COL, 0.0f) + 0.5f);
+        const int32_t row = static_cast<int32_t>(style_num(child, ALGUI_STYLE_GRID_ROW, 0.0f) + 0.5f);
+        int32_t col_span = static_cast<int32_t>(style_num(child, ALGUI_STYLE_GRID_COL_SPAN, 1.0f) + 0.5f);
+        int32_t row_span = static_cast<int32_t>(style_num(child, ALGUI_STYLE_GRID_ROW_SPAN, 1.0f) + 0.5f);
+        if (col_span < 1) col_span = 1;
+        if (row_span < 1) row_span = 1;
+        if (col < 0 || col >= columns) continue;
+
+        alg_rect r = alg_widget_get_bounds(child);
+        r.x = body.x + spec.pad + static_cast<float>(col) * (col_w + spec.gap);
+        r.w = col_w * static_cast<float>(col_span) + spec.gap * static_cast<float>(col_span - 1);
+        r.y = body.y + spec.pad + row_top[static_cast<size_t>(row)];
+        if (row_height_fixed > 0.0f) {
+            r.h = row_height_fixed * static_cast<float>(row_span) +
+                  spec.gap * static_cast<float>(row_span - 1);
+        } else if (row_span > 1 && static_cast<size_t>(row + row_span) <= row_top.size()) {
+            r.h = row_top[static_cast<size_t>(row + row_span)] - row_top[static_cast<size_t>(row)] - spec.gap;
+        }
+        alg_widget_set_bounds(child, &r);
+    }
+    return true;
+}
+
+int32_t ALG_CALL grid_proc(alg_widget* self, int32_t event,
+                           const alg_widget_event_info* info, void* /*user*/) {
+    switch (event) {
+        case ALG_WE_INIT:
+            if (auto* st = static_cast<LayoutState*>(alg_widget_user_data(self))) st->magic = kGridMagic;
+            alg_widget_set_clip_children(self, 1);
+            return 1;
+        case ALG_WE_PAINT:
+            paint_container_background(self, info->canvas);
+            return grid_layout(self) ? 1 : 0;
+        case ALG_WE_TICK:
+            return grid_layout(self) ? 1 : 0;
+        default:
+            (void)info;
+            return 0;
+    }
+}
+
+// ---- 滚动区 ---------------------------------------------------------------
+struct ScrollViewState {
+    uint32_t magic = 0;
+    float    offset = 0.0f;        ///< 期望偏移（外面读写的那个；向下滚 = 变大）
+    float    applied = 0.0f;       ///< **已经作用到孩子身上**的偏移
+    float    applied_x = 0.0f;     ///< 上一次结算时滚动区自己的位置 —— 容器挪了，孩子也要跟着挪
+    float    applied_y = 0.0f;
+    float    content_h = 0.0f;     ///< 上一次结算出来的内容高度
+    int32_t  count = 0;            ///< 上一次结算时的孩子个数（用来认出**这一轮新加的孩子**）
+    int32_t  dragging = 0;         ///< 在拖滚动条
+    float    drag_origin_y = 0.0f;
+    float    drag_origin_offset = 0.0f;
+};
+
+constexpr uint32_t kScrollMagic = 0x53435256u;   // 'SCRV'
+constexpr alg_color kScrollBar = {140, 148, 164, 190};
+
+/// 结算：算出内容高度、夹住偏移、把孩子整体平移过去。
+/// 三条关键点（都是被测试/布局逼出来的）：
+///  1. `offset` 是**期望值**、`applied` 是**孩子当前反映的值**，平移量取两者之差。
+///     只用 offset 一个字段会出错：外面写 10000（越界）时夹取后的差值是 -9700 ——
+///     孩子直接被挪到几万像素外（第一版就是这么翻车的）。
+///  2. 滚动区**自己挪位置**时孩子也得跟着挪（比如它被放进网格容器里，窗口一改尺寸
+///     网格重排就把滚动区挪走了）。所以位置变化也要按差值补到孩子身上。
+///  3. **这一轮新加进来的孩子不吃"位置差值"**：它们多半是刚被创建、本来就按当前
+///     位置摆好的（`scroll_view` 先被布局挪到位、随后才往里塞内容，这是最顺手的写法）。
+///     不区分新旧的话，差值会把它们又推一遍 —— 内容高度凭空多出一段，滚轮也就跟着错。
+void scroll_view_settle(alg_widget* widget, ScrollViewState* state) {
+    const alg_rect body = alg_widget_get_bounds(widget);
+    const int32_t count = alg_widget_child_count(widget);
+    const int32_t old_count = state->count;
+
+    // 内容高度：孩子的最大下边界（相对滚动区）。也可以用 content-height 属性覆盖 ——
+    // 内容还没建全、或者故意留白时用得上。
+    float content = style_num(widget, ALGUI_STYLE_CONTENT_HEIGHT, 0.0f);
+    if (content <= 0.0f) {
+        float bottom = 0.0f;
+        for (int32_t i = 0; i < count; ++i) {
+            alg_widget* child = alg_widget_child_at(widget, i);
+            if (child == nullptr) continue;
+            const alg_rect r = alg_widget_get_bounds(child);
+            const float child_bottom = (r.y - body.y) + state->applied + r.h;
+            if (child_bottom > bottom) bottom = child_bottom;
+        }
+        content = bottom;
+    }
+    state->content_h = content;
+
+    const float max_offset = content > body.h ? content - body.h : 0.0f;
+    const float clamped = clamp_float(state->offset, 0.0f, max_offset);
+    const float move_x = body.x - state->applied_x;
+    const float move_y = body.y - state->applied_y;
+    const float scroll = clamped - state->applied;
+    if (move_x != 0.0f || move_y != 0.0f || scroll != 0.0f) {
+        for (int32_t i = 0; i < count; ++i) {
+            alg_widget* child = alg_widget_child_at(widget, i);
+            if (child == nullptr) continue;
+            const bool fresh = i >= old_count;       // 这一轮才加进来的孩子
+            alg_rect r = alg_widget_get_bounds(child);
+            if (!fresh) {
+                r.x += move_x;
+                r.y += move_y;
+            }
+            r.y -= scroll;
+            alg_widget_set_bounds(child, &r);
+        }
+    }
+    state->applied = clamped;
+    state->applied_x = body.x;
+    state->applied_y = body.y;
+    state->count = count;
+    state->offset = clamped;
+}
+
+int32_t ALG_CALL scroll_view_proc(alg_widget* self, int32_t event,
+                                  const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<ScrollViewState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kScrollMagic;
+            state->offset = 0.0f;
+            state->applied = 0.0f;
+            state->applied_x = 0.0f;
+            state->applied_y = 0.0f;
+            state->content_h = 0.0f;
+            state->count = 0;
+            state->dragging = 0;
+            alg_widget_set_clip_children(self, 1);      // 内容必须裁在视口里
+            return 1;
+
+        case ALG_WE_WHEEL: {
+            scroll_view_settle(self, state);
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float max_offset = state->content_h > body.h ? state->content_h - body.h : 0.0f;
+            if (max_offset <= 0.0f) return 0;           // 没得滚 → 让父级接管（嵌套滚动区靠这条）
+            const float step = style_num(self, ALGUI_STYLE_SCROLL_STEP, 48.0f);
+            const float want = state->offset - info->delta * step;
+            const float clamped = clamp_float(want, 0.0f, max_offset);
+            if (clamped == state->offset) return 0;     // 已经到头还继续滚 → 也交给父级
+            state->offset = clamped;
+            scroll_view_settle(self, state);
+            alg_widget_invalidate(self);
+            return 1;
+        }
+
+        case ALG_WE_POINTER_DOWN: {
+            // 点在滚动条上才开始拖（宽度范围内的右侧细条）
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float bar_w = style_num(self, ALGUI_STYLE_SCROLLBAR_WIDTH, 4.0f);
+            if (bar_w <= 0.0f) return 0;
+            scroll_view_settle(self, state);
+            const float max_offset = state->content_h > body.h ? state->content_h - body.h : 0.0f;
+            if (max_offset <= 0.0f) return 0;
+            if (info->x < body.w - bar_w - 4.0f) return 0;    // 不在条上：交给孩子
+            state->dragging = 1;
+            state->drag_origin_y = info->y;
+            state->drag_origin_offset = state->offset;
+            return 1;
+        }
+
+        case ALG_WE_POINTER_MOVE: {
+            if (!state->dragging) return 0;
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float track = body.h;
+            const float ratio = state->content_h > 0.0f ? track / state->content_h : 1.0f;
+            state->offset = state->drag_origin_offset +
+                            (info->y - state->drag_origin_y) / (ratio > 0.01f ? ratio : 0.01f);
+            scroll_view_settle(self, state);
+            alg_widget_invalidate(self);
+            return 1;
+        }
+
+        case ALG_WE_POINTER_UP:
+            if (state->dragging) {
+                state->dragging = 0;
+                return 1;
+            }
+            return 0;
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+            scroll_view_settle(self, state);
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float bar_w = style_num(self, ALGUI_STYLE_SCROLLBAR_WIDTH, 4.0f);
+            if (bar_w > 0.0f && state->content_h > body.h) {
+                // 细滚动条：只是指示器 + 可拖（引擎自带的那种带箭头粗条和这套观感不搭）
+                const float track_h = body.h;
+                const float thumb_h = track_h * (body.h / state->content_h);
+                const float max_offset = state->content_h - body.h;
+                const float t = max_offset > 0.0f ? state->offset / max_offset : 0.0f;
+                const float thumb_y = body.y + t * (track_h - thumb_h);
+                const alg_color color = alg_widget_style_color(self, ALGUI_STYLE_SCROLLBAR_COLOR,
+                                                              kScrollBar, ALG_STYLE_ANY_STATE);
+                alg_rect thumb{body.x + body.w - bar_w - 3.0f, thumb_y, bar_w,
+                               thumb_h > 24.0f ? thumb_h : 24.0f};
+                alg_canvas_fill_round_rect(canvas, &thumb, bar_w * 0.5f, color);
+            }
+            return 1;      // 绘制已认领，孩子接着画（paint_tree 会继续）
+        }
+
+        default:
+            return 0;
+    }
+}
+
 /// 注册一个控件类的小工具
 bool register_class(alg_engine* engine, const char* name, uint32_t user_data_size,
                     alg_widget_proc proc, int32_t cursor = ALG_CURSOR_HAND,
@@ -1398,6 +1789,20 @@ int32_t ALG_CALL algui_extras_register(alg_engine* engine) {
     }
     if (register_class(engine, ALGUI_CLASS_GROUP_BOX, sizeof(GroupBoxState), &group_box_proc,
                        ALG_CURSOR_ARROW, 0u)) {
+        ++registered;
+    }
+    // 第三批：滚动与布局（容器都可裁剪孩子；只有滚动区参与命中，行/列/网格是纯布局）
+    if (register_class(engine, ALGUI_CLASS_SCROLL_VIEW, sizeof(ScrollViewState), &scroll_view_proc,
+                       ALG_CURSOR_ARROW, ALG_WCF_INTERACTIVE)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_COLUMN, sizeof(LayoutState), &column_proc, ALG_CURSOR_ARROW, 0u)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_ROW, sizeof(LayoutState), &row_proc, ALG_CURSOR_ARROW, 0u)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_GRID, sizeof(LayoutState), &grid_proc, ALG_CURSOR_ARROW, 0u)) {
         ++registered;
     }
     return registered;
@@ -1642,6 +2047,71 @@ void ALG_CALL algui_slider_on_change(alg_widget* widget, algui_slider_change_fn 
     if (state == nullptr) return;
     state->on_change = fn;
     state->user = user;
+}
+
+// ---- 第三批：滚动与布局 ----
+void ALG_CALL algui_layout_apply(alg_widget* widget) {
+    // 按类分派（每个布局容器的状态块里有个魔数，与别的扩展控件同一套做法）：
+    // 于是"立即结算一次布局"只依赖控件自己，调用方不需要知道它是什么类。
+    // **先结算孩子再结算自己**（后序）：父容器的规则会覆盖孩子的矩形，
+    // 但孩子自己的规则（比如 fill-parent）得先算好，父容器才好摆它。
+    if (widget == nullptr) return;
+    const int32_t count = alg_widget_child_count(widget);
+    for (int32_t i = 0; i < count; ++i) {
+        alg_widget* child = alg_widget_child_at(widget, i);
+        if (child != nullptr && alg_widget_user_data(child) != nullptr) {
+            algui_layout_apply(child);            // 递归（只有自定义控件才可能是布局容器）
+        }
+    }
+
+    auto* state = static_cast<LayoutState*>(alg_widget_user_data(widget));
+    if (state == nullptr) return;
+    switch (state->magic) {
+        case kColumnMagic: flow_layout(widget, FlowAxis::Vertical); break;
+        case kRowMagic:    flow_layout(widget, FlowAxis::Horizontal); break;
+        case kGridMagic:   grid_layout(widget); break;
+        case kScrollMagic: scroll_view_settle(widget, reinterpret_cast<ScrollViewState*>(state)); break;
+        default: return;
+    }
+    alg_widget_invalidate(widget);
+}
+
+float ALG_CALL algui_scroll_view_offset(alg_widget* widget) {
+    const auto* state = static_cast<const ScrollViewState*>(state_of(widget, kScrollMagic));
+    return state != nullptr ? state->offset : 0.0f;
+}
+
+void ALG_CALL algui_scroll_view_set_offset(alg_widget* widget, float offset) {
+    auto* state = static_cast<ScrollViewState*>(state_of(widget, kScrollMagic));
+    if (state == nullptr) return;
+    state->offset = offset;
+    scroll_view_settle(widget, state);
+    alg_widget_invalidate(widget);
+}
+
+float ALG_CALL algui_scroll_view_content_height(alg_widget* widget) {
+    auto* state = static_cast<ScrollViewState*>(state_of(widget, kScrollMagic));
+    if (state == nullptr) return 0.0f;
+    scroll_view_settle(widget, state);
+    return state->content_h;
+}
+
+int ALG_CALL algui_scroll_view_scroll_to(alg_widget* widget, alg_widget* child) {
+    auto* state = static_cast<ScrollViewState*>(state_of(widget, kScrollMagic));
+    if (state == nullptr || child == nullptr) return 0;
+    scroll_view_settle(widget, state);
+    const alg_rect body = alg_widget_get_bounds(widget);
+    const alg_rect target = alg_widget_get_bounds(child);
+    const float top = target.y - body.y;                 // 相对视口
+    const float bottom = top + target.h;
+    float want = state->offset;
+    if (top < 0.0f) want += top;                          // 在上方 → 往上滚
+    else if (bottom > body.h) want += bottom - body.h;    // 在下方 → 往下滚
+    if (want == state->offset) return 0;
+    state->offset = want;
+    scroll_view_settle(widget, state);
+    alg_widget_invalidate(widget);
+    return 1;
 }
 
 } // extern "C"

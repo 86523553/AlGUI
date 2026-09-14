@@ -76,7 +76,28 @@ void Widget::paint_tree(Canvas& c, const RectF* clip) {
     if (clip != nullptr && !intersects(bounds_, *clip)) return;   // 脏矩形剔除
     sync_typography();                                            // 样式里的排版 → TextStyle
     paint(c);
+    // 裁剪孩子：滚动区（内容比视口高）与圆角卡片都要它。默认关闭 ——
+    // 子控件画到父矩形外面是常见且有用的（label 溢出、阴影），所以是 opt-in。
+    if (clip_children_) c.push_clip_rect(bounds_);
     for (const auto& ch : children_) ch->paint_tree(c, clip);
+    if (clip_children_) c.pop_clip();
+}
+
+/// 滚轮投递：先给指针下那个控件；返回 0（没认领）就**沿父链上浮**。
+/// 为什么要有上浮：卡片里放一个可滚动列表时，指针在列表的空白处滚，列表没内容可滚
+/// 就应该让外层接管 —— 否则用户会觉得"滚不动"。
+bool Widget::deliver_wheel(float x, float y, float notches) {
+    if (!visible_ || !enabled_) return false;
+    Widget* target = hit_test_any(x, y);
+    for (Widget* w = target; w != nullptr; w = w->parent_) {
+        WidgetEventInfo info;
+        info.kind = WidgetEventKind::Wheel;
+        info.x = x - w->bounds_.x;          // 局部坐标：每个控件的 proc 只认自己的坐标系
+        info.y = y - w->bounds_.y;
+        info.delta = notches;
+        if (w->on_widget_event(info)) return true;
+    }
+    return false;
 }
 
 /// 样式属性 → TextStyle。

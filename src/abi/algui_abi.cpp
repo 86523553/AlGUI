@@ -74,6 +74,7 @@ static_assert(static_cast<int>(alg::WidgetEventKind::Init)         == ALG_WE_INI
 static_assert(static_cast<int>(alg::WidgetEventKind::TextInput)    == ALG_WE_TEXT_INPUT);
 static_assert(static_cast<int>(alg::WidgetEventKind::FocusIn)      == ALG_WE_FOCUS_IN);
 static_assert(static_cast<int>(alg::WidgetEventKind::FocusOut)     == ALG_WE_FOCUS_OUT);
+static_assert(static_cast<int>(alg::WidgetEventKind::Wheel)        == ALG_WE_WHEEL);
 
 static_assert(static_cast<int>(alg::Key::Unknown)   == ALG_KEY_NONE);
 static_assert(static_cast<int>(alg::Key::Tab)       == ALG_KEY_TAB);
@@ -604,6 +605,11 @@ void ALG_CALL alg_window_inject_tick(alg_window* window, float dt_ms) {
     if (w != nullptr) w->inject_tick(dt_ms);
 }
 
+void ALG_CALL alg_window_inject_wheel(alg_window* window, float x, float y, float notches) {
+    alg::Window* w = as_window(window);
+    if (w != nullptr) w->inject_wheel(x, y, notches);
+}
+
 // ===========================================================================
 //  自定义控件：画布绘制 + 类注册 + 私有数据
 // ===========================================================================
@@ -768,6 +774,32 @@ void* ALG_CALL alg_widget_user_data(alg_widget* widget) {
         return nullptr;
     }
     return static_cast<alg::CustomWidget*>(w)->user_data();
+}
+
+int32_t ALG_CALL alg_widget_child_count(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    return w == nullptr ? 0 : static_cast<int32_t>(w->children().size());
+}
+
+alg_widget* ALG_CALL alg_widget_child_at(alg_widget* widget, int32_t index) {
+    alg::Widget* w = as_widget(widget);
+    if (w == nullptr || index < 0) return nullptr;
+    const auto& children = w->children();
+    if (static_cast<size_t>(index) >= children.size()) return nullptr;
+    return widget_handle(children[static_cast<size_t>(index)].get());
+}
+
+alg_widget* ALG_CALL alg_widget_parent(alg_widget* widget) {
+    alg::Widget* w = as_widget(widget);
+    return w == nullptr ? nullptr : widget_handle(w->parent());
+}
+
+void ALG_CALL alg_widget_set_clip_children(alg_widget* widget, int clip) {
+    if (alg::Widget* w = as_widget(widget)) {
+        if (w->clip_children() == (clip != 0)) return;
+        w->set_clip_children(clip != 0);
+        w->invalidate();
+    }
 }
 
 alg_rect ALG_CALL alg_widget_get_bounds(alg_widget* widget) {
