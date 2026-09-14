@@ -100,8 +100,14 @@ namespace {
 int         g_builtin_clicks = 0;
 alg_widget* g_status = nullptr;
 alg_widget* g_backend_label = nullptr;
+alg_widget* g_progress = nullptr;      ///< 滑块拖动时由回调驱动（新控件那一排的进度条）
 char        g_status_buffer[256] = {0};
 char        g_backend_buffer[256] = {0};
+
+void ALG_CALL on_slider_changed(alg_widget* /*widget*/, float value, void* /*user*/) {
+    // 滑块 → 进度条：值回调只在**真的变了**时来，所以这里不用自己去重
+    if (g_progress != nullptr) algui_progress_bar_set_progress(g_progress, value / 100.0f);
+}
 
 void ALG_CALL on_click(alg_widget* widget, void* /*user*/) {
     ++g_builtin_clicks;
@@ -453,9 +459,9 @@ int main(int argc, char** argv) {
 
     alg_window_desc window_desc{};
     window_desc.struct_size = sizeof(window_desc);
-    window_desc.title_utf8 = "AlGUI v0.7 — 字符输入通路 + 编辑框（扩展控件，光标按字符簇）";
+    window_desc.title_utf8 = "AlGUI v0.8 — 第二批扩展控件：复选 / 开关 / 滑块 / 进度条 / 分组框";
     window_desc.width = 900;
-    window_desc.height = 690;
+    window_desc.height = 790;
 
     alg_window* window = alg_window_create(engine, &window_desc);
     if (window == nullptr) {
@@ -476,7 +482,7 @@ int main(int argc, char** argv) {
 
     const alg_rect title_rect{28.0f, 16.0f, 844.0f, 26.0f};
     alg_widget* title = alg_label_create(root, &title_rect,
-                                         "AlGUI v0.7 — 前五排手写 + JSON/CSS；最后一排是编辑框（字符输入通路是 v0.7 新加的）");
+                                         "AlGUI v0.8 — 前五排手写 + JSON/CSS；第六排是编辑框，第七排是第二批扩展控件");
     alg_widget_set_font_size(title, 15.5f);
 
     const alg_rect emoji_rect{28.0f, 46.0f, 844.0f, 24.0f};
@@ -550,8 +556,8 @@ int main(int argc, char** argv) {
     alg_image* btn_skin   = load_asset(engine, "assets/btn_skin.png");
     alg_image* btn_states = load_asset(engine, "assets/btn_states.png");
 
-    const int extras_registered = algui_extras_register(engine);   // 注册图标/状态图按钮 + 编辑框
-    std::printf("[AlGUI] 扩展控件类注册 %d 个（icon_button / image_button / edit_box）\n",
+    const int extras_registered = algui_extras_register(engine);   // 注册全部扩展控件
+    std::printf("[AlGUI] 扩展控件类注册 %d 个（图标/图片按钮 · 编辑框 · 复选/开关/进度条/滑块/分组框）\n",
                 extras_registered);
 
     const float ex_y = 204.0f;
@@ -644,6 +650,11 @@ int main(int argc, char** argv) {
     alg_widget* decl_ripple = nullptr;
     alg_widget* decl_icon = nullptr;
     alg_widget* decl_edit = nullptr;
+    alg_widget* ctl_check1 = nullptr;
+    alg_widget* ctl_check2 = nullptr;
+    alg_widget* ctl_switch = nullptr;
+    alg_widget* ctl_slider = nullptr;
+    alg_widget* ctl_bar = nullptr;
 #if defined(ALGUI_DEMO_HAS_DECL)
     {
         // 注意：JSON 里不能有裸换行（CSS 必须写在一行），
@@ -657,7 +668,12 @@ int main(int argc, char** argv) {
             "#declIcon { background-color: #1E4A6E; background-image: \"@gear\"; }",
             "#declRow { }",
             "#declEdit { background-color: #262A33; color: #E8ECF4; border-color: #3E4450; border-width: 2px; border-radius: 8px; padding-x: 12px; padding-y: 6px; caret-color: #FF5C5C; max-length: 16; placeholder: \"点这里输入…\"; }",
-            "#declEdit:focus { border-color: #FFB020; }"
+            "#declEdit:focus { border-color: #FFB020; }",
+            "#ctlGroup { background-color: #202124; border-color: #4A4F5C; border-width: 2px; border-radius: 10px; }",
+            "#ctlCheck2:checked { background-color: #2E8660; border-color: #2E8660; }",
+            "#ctlSwitch:checked { background-color: #2E8660; }",
+            "#ctlSlider { background-color: #3A3E4A; progress-color: #3E82D6; slider-min: 0; slider-max: 100; slider-value: 75; slider-step: 5; thumb-size: 22; }",
+            "#ctlBar { background-color: #3A3E4A; progress-color: #3E82D6; progress: 0; }"
           ],
           "window": { "children": [
             { "type": "button", "id": "declBtn", "class": "primary", "text": "JSON 按钮",
@@ -666,7 +682,17 @@ int main(int argc, char** argv) {
               "rect": [224, 326, 180, 44] },
             { "type": "algui.icon_button", "id": "declIcon", "text": "样式图标",
               "rect": [420, 326, 180, 44] },
-            { "type": "algui.edit_box", "id": "declEdit", "text": "", "rect": [28, 574, 280, 40] }
+            { "type": "algui.edit_box", "id": "declEdit", "text": "", "rect": [28, 574, 280, 40] },
+            { "type": "algui.group_box", "id": "ctlGroup",
+              "text": "v0.8 新控件（都是扩展控件：复选 / 开关 / 滑块 / 进度条；拖滑块看进度条）",
+              "rect": [28, 640, 844, 124],
+              "children": [
+                { "type": "algui.check_box", "id": "ctlCheck1", "text": "启用动画", "rect": [44, 668, 132, 28] },
+                { "type": "algui.check_box", "id": "ctlCheck2", "text": "默认勾选", "rect": [188, 668, 132, 28] },
+                { "type": "algui.switch", "id": "ctlSwitch", "rect": [332, 668, 56, 28] },
+                { "type": "algui.slider", "id": "ctlSlider", "rect": [406, 664, 220, 36] },
+                { "type": "algui.progress_bar", "id": "ctlBar", "rect": [648, 670, 200, 24] }
+              ] }
           ]}
         })";
         alg::decl::Document decl_doc = alg::decl::Document::build(engine, root, decl_json);
@@ -679,6 +705,23 @@ int main(int argc, char** argv) {
         if (alg::decl::Node* node = decl_doc.root().find_by_id("declRipple")) decl_ripple = node->widget;
         if (alg::decl::Node* node = decl_doc.root().find_by_id("declIcon")) decl_icon = node->widget;
         if (alg::decl::Node* node = decl_doc.root().find_by_id("declEdit")) decl_edit = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("ctlCheck1")) ctl_check1 = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("ctlCheck2")) ctl_check2 = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("ctlSwitch")) ctl_switch = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("ctlSlider")) ctl_slider = node->widget;
+        if (alg::decl::Node* node = decl_doc.root().find_by_id("ctlBar")) ctl_bar = node->widget;
+
+        // 新控件那一排的交互接线（结构在 JSON、外观在 CSS，行为仍然可以写代码）：
+        //   默认勾选第二个复选框、打开开关、拖滑块驱动进度条
+        if (ctl_check2 != nullptr) algui_check_box_set_checked(ctl_check2, 1);
+        if (ctl_switch != nullptr) algui_switch_set_on(ctl_switch, 1);
+        if (ctl_slider != nullptr) algui_slider_on_change(ctl_slider, &on_slider_changed, nullptr);
+        g_progress = ctl_bar;
+        if (ctl_bar != nullptr) {
+            algui_progress_bar_set_progress(ctl_bar,
+                                            ctl_slider != nullptr ? algui_slider_value(ctl_slider) / 100.0f
+                                                                  : 0.0f);
+        }
     }
 #endif
 
@@ -894,6 +937,52 @@ int main(int argc, char** argv) {
             edit_ok && readonly_ok && std::strcmp(password_value, "秘密123") == 0 &&
             algui_edit_box_length(edit_password) == 5;      // 秘密123 = 5 个字符簇
 
+        // 7) 新控件那一排（JSON + CSS 生成）：值从样式属性来，交互走回调
+        //    这几个值在块外留着，最后统一打印（和上面样式属性那几条一个套路）
+        float slider_css_value = -1.0f;
+        float slider_drag_value = -1.0f;
+        float bar_driven_value = -1.0f;
+        float switch_anim_value = -1.0f;
+        int   controls_ok = 1;
+        if (ctl_check1 == nullptr || ctl_check2 == nullptr || ctl_switch == nullptr ||
+            ctl_slider == nullptr || ctl_bar == nullptr) {
+            controls_ok = 0;
+        } else {
+            const int check2_checked = algui_check_box_is_checked(ctl_check2);   // 代码设的
+            const int switch_on_before = algui_switch_is_on(ctl_switch);         // 代码设的
+            const float slider_from_css = algui_slider_value(ctl_slider);        // CSS 给的 75
+            slider_css_value = slider_from_css;
+
+            // 拖滑块到 75%（x = 轨道左 417 + 198*0.75 ≈ 565）：回调应当把进度条推到 75%
+            alg_window_inject_mouse(window, 0, 566.0f, 682.0f);
+            alg_window_inject_mouse(window, 1, 566.0f, 682.0f);
+            alg_window_inject_mouse(window, 2, 566.0f, 682.0f);
+            const float bar_from_slider = algui_progress_bar_progress(ctl_bar);
+            slider_drag_value = algui_slider_value(ctl_slider);
+            bar_driven_value = bar_from_slider;
+
+            // 开关要"走完动画"：注入一帧大的，让它停在最右端（像素自检依赖这个位置）
+            alg_window_inject_tick(window, 500.0f);
+            const float switch_anim = algui_switch_anim(ctl_switch);
+            switch_anim_value = switch_anim;
+
+            // 点一下第一个复选框：点击翻转（与空格激活同一条路径）
+            alg_window_inject_mouse(window, 0, 56.0f, 682.0f);
+            alg_window_inject_mouse(window, 1, 56.0f, 682.0f);
+            alg_window_inject_mouse(window, 2, 56.0f, 682.0f);
+            const int check1_after = algui_check_box_is_checked(ctl_check1);
+
+            // 焦点还给编辑框要放在**最后**（下面还要按一次自定义控件），见那两行注入之后的收尾
+            controls_ok = check2_checked == 1 && switch_on_before == 1 &&
+                          slider_from_css > 74.9f && slider_from_css < 75.1f &&
+                          bar_from_slider > 0.74f && bar_from_slider < 0.76f &&
+                          switch_anim == 1.0f && check1_after == 1;
+            std::snprintf(g_status_buffer, sizeof(g_status_buffer),
+                          "新控件：CSS 给的滑块值=%.0f → 拖到 75%% → 进度条=%.0f%%；开关动画=%.2f；点复选框=%d",
+                          slider_from_css, bar_from_slider * 100.0f, switch_anim, check1_after);
+            alg_widget_set_text(g_status, g_status_buffer);
+        }
+
         const char* output = "algui_selftest.png";
 
         // 6) 句柄表专项验证：失效句柄 / 类型错用 / 槽位复用 都应被确定性拒绝
@@ -919,7 +1008,18 @@ int main(int argc, char** argv) {
         //   1. 悬停态优先于焦点态（禁用 > 按下 > 选中 > 悬停 > 焦点 > 正常），
         //      指针停在编辑框上时它显示的是 hover 边框，像素自检要的是 :focus 边框；
         //   2. 恢复五态图按钮的悬停格 —— 它那一条像素断言依赖"捕获时指针停在它上面"。
+        // 顺带把自定义控件重新按下去：上面点滑块/复选框时抬起过鼠标，那个"按下态底色"的
+        // 采样点本来依赖的是第 3 步一直没松开的按下状态 —— 这里显式补回来，别让它悄悄变常态。
+        alg_window_inject_mouse(window, 1, ripple_rect.x + 40.0f, ripple_rect.y + 22.0f);
         alg_window_inject_mouse(window, 0, 740.0f, ex_y + bh * 0.5f);
+
+        // 最后一次把焦点交还编辑框：**必须放在上面那次按下之后** ——
+        // 鼠标按下会把焦点给被按的控件（这里就是涟漪按钮），所以要再程序化聚焦一次。
+        // 于是捕获时的状态是"涟漪按着 + 编辑框有焦点"，两条像素断言才能同时成立。
+        if (edit_main != nullptr) {
+            algui_edit_box_focus(edit_main);
+            algui_edit_box_set_caret(edit_main, 0);
+        }
 
         const int ok = alg_window_render_to_png(window, output, 0, 0);
 
@@ -965,6 +1065,17 @@ int main(int argc, char** argv) {
                     {40, 594, alg_color{255, 92, 92, 255},   "编辑框·光标(CSS caret-color)"},
                     {28, 594, alg_color{255, 176, 32, 255},  "编辑框·聚焦边框(CSS :focus)"},
                     {490, 594, alg_color{110, 74, 46, 255},  "密码框底色(setter 设的)"},
+                    // --- 新控件那一排：勾号是**矢量多边形**画的，开关滑块位置由动画决定 ---
+                    // 勾号那个点取在"整像素都落在笔画里"的位置（边上会抗锯齿混出中间色，
+                    // 第一次就取在边缘上，实得 #E6F1EC —— 半覆盖，不是白色）
+                    {204, 680, alg_color{255, 255, 255, 255}, "复选·勾号(画布多边形图元)"},
+                    {202, 675, alg_color{46, 134, 96, 255},   "复选·选中填充(:checked 给的色)"},
+                    {334, 682, alg_color{46, 134, 96, 255},   "开关·开态轨道"},
+                    {374, 682, alg_color{245, 246, 250, 255}, "开关·滑块(动画停最右端)"},
+                    {450, 682, alg_color{62, 130, 214, 255},  "滑块·已走过的一段"},
+                    {700, 682, alg_color{62, 130, 214, 255},  "进度条·已完成(滑块回调驱动)"},
+                    {820, 682, alg_color{58, 62, 74, 255},    "进度条·轨道"},
+                    {28, 700, alg_color{74, 79, 92, 255},     "分组框·边框"},
                 };
                 std::printf("[AlGUI] 窗口自检: 客户区 %dx%d\n", cap.width, cap.height);
 
@@ -1010,7 +1121,7 @@ int main(int argc, char** argv) {
                     ex_nine ? "是" : "否",
                     ex_states ? "是" : "否",
                     hover_state, hover_state == ALG_STATE_HOVER ? "第2格" : "未切换 ✘");
-        const bool extras_ok = extras_registered == 3 && ex_icon != nullptr && ex_nine != nullptr &&
+        const bool extras_ok = extras_registered == 8 && ex_icon != nullptr && ex_nine != nullptr &&
                                ex_states != nullptr && icon_gear != nullptr && btn_skin != nullptr &&
                                btn_states != nullptr && hover_state == ALG_STATE_HOVER;
         std::printf("[AlGUI] 编辑框: 值=\"%s\", 光标=%d 簇, 长度=%d 簇, 修改=%d 次；"
@@ -1031,6 +1142,15 @@ int main(int argc, char** argv) {
                     rev_same == rev_before ? "未变 ✔" : "变了 ✘", rev_before, rev_same,
                     rev_changed == rev_before + 1 ? "已变 ✔" : "未变 ✘", rev_before, rev_changed,
                     style_ok ? "全部符合 ✔" : "有偏差 ✘");
+        std::printf("[AlGUI] 新控件: %s\n"
+                    "                     复选(代码勾选)=%d 点一下=%d, 开关=%d 动画=%.2f,\n"
+                    "                     CSS 给的滑块值=%.0f → 拖到 %.0f → 进度条=%.0f%%\n",
+                    controls_ok ? "全部符合 ✔" : "有偏差 ✘",
+                    ctl_check2 != nullptr ? algui_check_box_is_checked(ctl_check2) : -1,
+                    ctl_check1 != nullptr ? algui_check_box_is_checked(ctl_check1) : -1,
+                    ctl_switch != nullptr ? algui_switch_is_on(ctl_switch) : -1,
+                    switch_anim_value, slider_css_value, slider_drag_value,
+                    bar_driven_value * 100.0f);
         std::printf("[AlGUI] 句柄表: 销毁后 kind=%d, 槽位复用后旧句柄 kind=%d, 窗口句柄当控件用 kind=%d → %s\n",
                     kind_after_destroy, kind_of_stale_after_reuse, kind_of_window_handle,
                     (stale_rejected && type_rejected) ? "全部被拒绝 ✔" : "拒绝逻辑异常 ✘");
@@ -1038,7 +1158,8 @@ int main(int argc, char** argv) {
 
         const bool tab_ok = (before_tab != after_tab) && (after_shift_tab == before_tab);
         if (!ok || g_builtin_clicks < 1 || !tab_ok || !ripple_progress_ok || !extras_ok ||
-            !style_ok || !stale_rejected || !type_rejected || !edit_all_ok || window_failed) {
+            !style_ok || !stale_rejected || !type_rejected || !edit_all_ok || !controls_ok ||
+            window_failed) {
             exit_code = 2;
         }
         if (window_test) std::printf("[AlGUI] 窗口自检%s\n", window_failed ? "失败 ✘" : "通过 ✔");

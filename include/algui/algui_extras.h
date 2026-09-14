@@ -24,6 +24,12 @@ extern "C" {
 #define ALGUI_CLASS_ICON_BUTTON  "algui.icon_button"
 #define ALGUI_CLASS_IMAGE_BUTTON "algui.image_button"
 #define ALGUI_CLASS_EDIT_BOX     "algui.edit_box"
+/* 第二批（对齐 ExDUIR 的 CheckBox / Switch / ProgressBar / SliderBar / GroupBox） */
+#define ALGUI_CLASS_CHECK_BOX    "algui.check_box"
+#define ALGUI_CLASS_SWITCH       "algui.switch"
+#define ALGUI_CLASS_PROGRESS_BAR "algui.progress_bar"
+#define ALGUI_CLASS_SLIDER       "algui.slider"
+#define ALGUI_CLASS_GROUP_BOX    "algui.group_box"
 
 /* 注册全部扩展控件类；返回注册成功的个数（引擎销毁前调用一次即可） */
 ALG_API int32_t ALG_CALL algui_extras_register(alg_engine* engine);
@@ -95,6 +101,70 @@ ALG_API void ALG_CALL algui_edit_box_set_max_length(alg_widget* widget, int32_t 
 ALG_API void ALG_CALL algui_edit_box_set_placeholder(alg_widget* widget, const char* text_utf8);
 /* 聚焦（等价于 alg_widget_set_focus；单独给一个是因为编辑框最常见的动作就是它） */
 ALG_API void ALG_CALL algui_edit_box_focus(alg_widget* widget);
+
+/* ==========================================================================
+ *  第二批扩展控件：复选 / 开关 / 进度条 / 滑块 / 分组框
+ *
+ *  与编辑框同样的规矩：值不私有 —— 勾选状态用内核的 checked，滑块的值用样式属性
+ *  `slider-value`，进度条的进度用 `progress`。于是 CSS 能设初值、JSON 能建、内核零改动。
+ *
+ *  与 ExDUIR 的对应关系（同名控件，行为对齐，实现按本项目的模型重写）：
+ *    algui.check_box    ← CheckBox     三态配色 + 勾号（勾号是**矢量**画的，不是贴图）
+ *    algui.switch       ← Switch       一个动画量同时驱动轨道色与滑块位置（照抄它的思路）
+ *    algui.progress_bar ← ProgressBar  圆角底 + 圆角前景 + 居中百分比；支持竖向
+ *    algui.slider       ← SliderBar    MIN/MAX/步进/键盘/拖拽（拖拽靠内核的指针捕获）
+ *    algui.group_box    ← GroupBox     圆角边框 + 压在顶边上的标题
+ *
+ *  这些属性名就是样式属性名，CSS 里照写（注意：块注释里不能再出现注释结束符）：
+ *    check_box { check-color: #FFF; indicator-size: 18; check-side: 0; }
+ *    switch:checked { background-color: #2E8660; }     -- 开态配色走状态槽
+ *    progress_bar { progress: 0.6; progress-color: #3E82D6; }
+ *    slider { slider-min: 0; slider-max: 100; slider-value: 40; slider-step: 5; }
+ * ========================================================================*/
+#define ALGUI_STYLE_CHECK_SIDE       "check-side"        /* 数字：0 = 方框在左（默认），非 0 = 在右 */
+#define ALGUI_STYLE_CHECK_COLOR      "check-color"       /* 色：勾号颜色 */
+#define ALGUI_STYLE_INDICATOR_SIZE   "indicator-size"    /* 数字：方框边长，<=0 由控件高度算 */
+#define ALGUI_STYLE_THUMB_COLOR      "thumb-color"       /* 色：开关/滑块的手柄色 */
+#define ALGUI_STYLE_THUMB_SIZE       "thumb-size"        /* 数字：滑块手柄直径，<=0 取控件高度 */
+#define ALGUI_STYLE_SWITCH_DURATION  "switch-duration"   /* 数字：开关动画时长(ms)，默认 160 */
+#define ALGUI_STYLE_PROGRESS         "progress"          /* 数字：0..1 */
+#define ALGUI_STYLE_PROGRESS_COLOR   "progress-color"    /* 色：已完成部分（进度条/滑块共用） */
+#define ALGUI_STYLE_PROGRESS_TEXT    "progress-text"     /* 数字：非 0 显示百分比（默认显示） */
+#define ALGUI_STYLE_SLIDER_MIN       "slider-min"
+#define ALGUI_STYLE_SLIDER_MAX       "slider-max"
+#define ALGUI_STYLE_SLIDER_VALUE     "slider-value"
+#define ALGUI_STYLE_SLIDER_STEP      "slider-step"       /* 数字：键盘每次调整量 */
+#define ALGUI_STYLE_TRACK_THICKNESS  "track-thickness"   /* 数字：轨道粗细，默认 6 */
+#define ALGUI_STYLE_ORIENTATION      "orientation"       /* 数字：0 = 横向（默认），非 0 = 竖向 */
+#define ALGUI_STYLE_FOCUS_RING       "focus-ring"        /* 数字：非 0 画焦点环（滑块/默认画） */
+
+/* ---- 复选框 ------------------------------------------------------------ */
+ALG_API void    ALG_CALL algui_check_box_set_checked(alg_widget* widget, int32_t checked);
+ALG_API int32_t ALG_CALL algui_check_box_is_checked(alg_widget* widget);
+
+/* ---- 开关 -------------------------------------------------------------- */
+ALG_API void    ALG_CALL algui_switch_set_on(alg_widget* widget, int32_t on);
+ALG_API int32_t ALG_CALL algui_switch_is_on(alg_widget* widget);
+/* 当前的**视觉**进度（0 = 完全关，1 = 完全开）：与逻辑值不同，动画途中是中间值。
+   给"想跟着开关一起动的东西"用（自检也用它断言动画真的在推进） */
+ALG_API float   ALG_CALL algui_switch_anim(alg_widget* widget);
+
+/* ---- 进度条（纯展示：不参与命中、不聚焦） -------------------------------- */
+ALG_API void  ALG_CALL algui_progress_bar_set_progress(alg_widget* widget, float progress);  /* 0..1 */
+ALG_API float ALG_CALL algui_progress_bar_progress(alg_widget* widget);
+
+/* ---- 滑块 -------------------------------------------------------------- */
+/* 值变化回调：只在**值真的变了**时调用（拖动过程中会连续调；到端点、重复点同一处不会） */
+typedef void (ALG_CALL *algui_slider_change_fn)(alg_widget* widget, float value, void* user);
+ALG_API void  ALG_CALL algui_slider_set_value(alg_widget* widget, float value);
+ALG_API float ALG_CALL algui_slider_value(alg_widget* widget);
+/* 设区间（会把手柄夹回区间内；max <= min 时整个调用被忽略） */
+ALG_API void  ALG_CALL algui_slider_set_range(alg_widget* widget, float min_value, float max_value);
+ALG_API void  ALG_CALL algui_slider_on_change(alg_widget* widget, algui_slider_change_fn fn,
+                                              void* user);
+
+/* ---- 分组框（纯容器：标题就是控件文本，转给它即可） ---------------------- */
+/* 它没有自己的 API：alg_widget_set_text 设标题、子控件照常加在它里面（嵌套容器） */
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -15,9 +15,10 @@ namespace {
 
 // 已知属性表只用于**统计与提示**，不用于拦截：内核接受任意名字（自定义属性就是这么用的）。
 // 但属性名拼错必须能被发现 —— XCGUI 的 "image_leav" 会静默不生效，最后没人知道为什么。
-// 扩展控件把自己认领的属性名也登记进来（编辑框的 placeholder/readonly/...）：
-// 否则样式表里写对的名字会被报成"不在已知表里"，警告变成噪音就没人看了。
-constexpr std::array<const char*, 21> kKnownProperties = {
+// 扩展控件把自己认领的属性名也登记进来（编辑框的 placeholder/readonly/...、第二批控件的
+// slider-*/progress/...）：否则样式表里写对的名字会被报成"不在已知表里"，警告变噪音就没人看了。
+// 数组长度交给编译器推（C++17 CTAD）—— 加属性时不用再手工改那个数字。
+constexpr std::array kKnownProperties = {
     ALG_STYLE_BACKGROUND,     ALG_STYLE_TEXT_COLOR,     ALG_STYLE_BORDER_COLOR,
     ALG_STYLE_BORDER_RADIUS,  ALG_STYLE_BORDER_WIDTH,  ALG_STYLE_PADDING_X,
     ALG_STYLE_PADDING_Y,      ALG_STYLE_GRADIENT_START, ALG_STYLE_GRADIENT_END,
@@ -27,6 +28,13 @@ constexpr std::array<const char*, 21> kKnownProperties = {
     ALGUI_STYLE_READONLY,     ALGUI_STYLE_PASSWORD,     ALGUI_STYLE_MAX_LENGTH,
     ALGUI_STYLE_PLACEHOLDER,  ALGUI_STYLE_PLACEHOLDER_COLOR,
     ALGUI_STYLE_CARET_COLOR,  ALGUI_STYLE_CARET_BLINK,
+    // 第二批扩展控件（复选 / 开关 / 进度条 / 滑块）
+    ALGUI_STYLE_CHECK_SIDE,   ALGUI_STYLE_CHECK_COLOR,  ALGUI_STYLE_INDICATOR_SIZE,
+    ALGUI_STYLE_THUMB_COLOR,  ALGUI_STYLE_THUMB_SIZE,   ALGUI_STYLE_SWITCH_DURATION,
+    ALGUI_STYLE_PROGRESS,     ALGUI_STYLE_PROGRESS_COLOR, ALGUI_STYLE_PROGRESS_TEXT,
+    ALGUI_STYLE_SLIDER_MIN,   ALGUI_STYLE_SLIDER_MAX,   ALGUI_STYLE_SLIDER_VALUE,
+    ALGUI_STYLE_SLIDER_STEP,  ALGUI_STYLE_TRACK_THICKNESS, ALGUI_STYLE_ORIENTATION,
+    ALGUI_STYLE_FOCUS_RING,
 };
 
 alg_color to_abi(Color c) noexcept { return alg_color{c.r, c.g, c.b, c.a}; }

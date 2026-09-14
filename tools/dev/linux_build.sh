@@ -27,6 +27,9 @@ echo "=== 声明式层端到端（JSON → 控件树 → 样式） ==="
 echo "=== 编辑框 + 字符输入通路断言（字符簇光标 / 控制键 / 只读 / 掩码 / 闪烁 / JSON+CSS） ==="
 "$BUILD_DIR/algui_edit_box_test"
 
+echo "=== 第二批扩展控件断言（复选 / 开关 / 进度条 / 滑块 / 分组框 + 指针捕获） ==="
+"$BUILD_DIR/algui_controls_test"
+
 echo "=== 无头自检（离屏 → PNG，无需 DISPLAY） ==="
 # 从**源码根目录**跑：素材查找顺序里有编译期注入的工程根，但声明式层的 "@gear"
 # 是按声明路径（assets/...）相对 cwd 解的 —— 从 build 目录跑会报"素材读不出来"。
@@ -50,14 +53,20 @@ python3 "${SRC_DIR}/tools/dev/png_probe.py" algui_selftest.png \
   "图标按钮:40,226=60529C" \
   "编辑框光标:40,594=FF5C5C" \
   "编辑框焦点边框:28,594=FFB020" \
-  "密码框底色:490,594=6E4A2E"
+  "密码框底色:490,594=6E4A2E" \
+  "复选勾号:204,680=FFFFFF" \
+  "复选选中填充:202,675=2E8660" \
+  "开关滑块:374,682=F5F6FA" \
+  "滑块已走过:450,682=3E82D6" \
+  "进度条填充:700,682=3E82D6"
 
 echo "=== Xvfb 下的真实 X11 窗口路径 ==="
 if command -v Xvfb >/dev/null 2>&1 && command -v xwd >/dev/null 2>&1; then
   pkill -x Xvfb 2>/dev/null || true
   sleep 1
   export DISPLAY=:99
-  Xvfb :99 -screen 0 1024x768x24 >/dev/null 2>&1 &
+  # 屏幕要装得下窗口：demo 现在是 900x790（第二批控件又加了一排）
+  Xvfb :99 -screen 0 1280x1000x24 >/dev/null 2>&1 &
   XVFB_PID=$!
   sleep 2
   # 后台跑窗口模式（不带 --selftest → 进入消息循环）

@@ -7,6 +7,8 @@
 #include <algui/algui.h>
 #include <algui/algui_extras.h>
 
+#include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -741,14 +743,618 @@ int32_t ALG_CALL edit_box_proc(alg_widget* self, int32_t event,
     }
 }
 
+// ===========================================================================
+//  第二批扩展控件：复选 / 开关 / 进度条 / 滑块 / 分组框
+//
+//  对齐 ExDUIR 的 CheckBox / Switch / ProgressBar / SliderBar / GroupBox
+//  （它们都是用同一个"自绘对象 + proc"模型写的），但三件事按 AlGUI 的规矩来：
+//    * 外观与行为参数全部走**命名样式属性** → CSS 能配、JSON 能建（ExDUIR 是结构体字段
+//      + 属性列表 + offset 直写）
+//    * 状态配色用内核已有的**状态槽**（EX: 开关"开"就是 :checked 那一格）→ 不需要
+//      "image_leave/stay/down/check/disable" 那种属性名爆炸
+//    * 值不私有：滑块的值也放在样式属性里（`slider-value`），于是 CSS 能设初值、JSON 能写
+// ===========================================================================
+
+// ---- 这一批共用的小工具 ----------------------------------------------------
+
+float style_num(alg_widget* widget, const char* name, float fallback) {
+    return alg_widget_style_number(widget, name, fallback, ALG_STYLE_ANY_STATE);
+}
+
+bool style_on(alg_widget* widget, const char* name, bool fallback) {
+    return alg_widget_style_number(widget, name, fallback ? 1.0f : 0.0f, ALG_STYLE_ANY_STATE) != 0.0f;
+}
+
+float clamp_float(float v, float lo, float hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/// 两个颜色按 t 线性混合（开关的轨道色渐变用它 —— ExDUIR 是叠一层 alpha，本质一样）
+alg_color blend_color(alg_color a, alg_color b, float t) {
+    const float k = clamp_float(t, 0.0f, 1.0f);
+    auto mix = [k](uint8_t x, uint8_t y) {
+        return static_cast<uint8_t>(static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k + 0.5f);
+    };
+    return alg_color{mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a)};
+}
+
+/// 圆角矩形"内缩"（滑块轨道 / 开关轨道的几何都靠它）
+alg_rect shrink_rect(const alg_rect& r, float dx, float dy) {
+    return alg_rect{r.x + dx, r.y + dy, r.w - dx * 2.0f, r.h - dy * 2.0f};
+}
+
+/// 把"两段折线"（勾号）变成可填充的多边形：外侧三个点 + 内侧三个点。
+/// 折线在**归一化坐标**（0..1，y 向下）里定义，再乘以方框尺寸 —— 勾号随方框缩放，
+/// 与 ExDUIR 那种贴一张勾图的做法不同：这里没有素材，任意 DPI 都清晰。
+int tick_polygon(const alg_rect& box, int32_t& out_count, alg_point out[6], float stroke_points) {
+    const float ax = 0.20f, ay = 0.50f;      // 起笔
+    const float bx = 0.42f, by = 0.70f;      // 拐点
+    const float cx = 0.80f, cy = 0.28f;      // 末端（长臂朝右上）
+    const float half = stroke_points * 0.5f;
+
+    auto normal = [](float dx, float dy, float half_width) {
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len <= 0.0001f) return alg_point{0.0f, 0.0f};
+        return alg_point{-dy / len * half_width, dx / len * half_width};
+    };
+    const alg_point n1 = normal(bx - ax, by - ay, half);
+    const alg_point n2 = normal(cx - bx, cy - by, half);
+
+    const alg_point local[6] = {
+        {ax + n1.x, ay + n1.y}, {bx + n1.x, by + n1.y}, {cx + n2.x, cy + n2.y},
+        {cx - n2.x, cy - n2.y}, {bx - n2.x, by - n2.y}, {ax - n1.x, ay - n1.y},
+    };
+    for (int i = 0; i < 6; ++i) {
+        out[i].x = box.x + local[i].x * box.w;
+        out[i].y = box.y + local[i].y * box.h;
+    }
+    out_count = 6;
+    return 6;
+}
+
+// ---- 复选框（对齐 ExDUIR CheckBox）----------------------------------------
+//  勾选状态用**内核**的 checked（`Widget::activate()` 自己会翻转），所以这里只管画。
+//  差别记一笔：ExDUIR 的 CheckBox 把方框画在**右边**（`rcBlock.left = uWidth - uHeight`），
+//  Windows / 易语言 的选择框在左边 —— 这里默认左边，用 `check-side: 1` 可以切成 ExDUIR 那种。
+struct CheckBoxState { uint32_t magic = 0; };
+
+constexpr uint32_t kCheckMagic = 0x43484B42u;  // 'CHKB'
+
+constexpr alg_color kCheckBgOn      = {46, 134, 96, 255};
+constexpr alg_color kCheckBorderOff = {110, 116, 130, 255};
+constexpr alg_color kCheckBorderOn  = {46, 134, 96, 255};
+constexpr alg_color kCheckTick      = {255, 255, 255, 255};
+
+int32_t ALG_CALL check_box_proc(alg_widget* self, int32_t event,
+                                const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<CheckBoxState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kCheckMagic;
+            // 勾选 = 内核的可选中态：翻转、焦点、空格/回车激活都由内核负责
+            alg_button_set_checkable(self, 1);
+            return 1;
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+
+            const int32_t slot = edit_slot(self);
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float pad = style_num(self, ALG_STYLE_PADDING_X, 4.0f);
+            const float wanted = style_num(self, ALGUI_STYLE_INDICATOR_SIZE, 0.0f);
+            float side = wanted > 0.0f ? wanted : body.h - pad * 2.0f;
+            if (side > 20.0f) side = 20.0f;
+            if (side < 8.0f) side = 8.0f;
+
+            const bool on_right = style_on(self, ALGUI_STYLE_CHECK_SIDE, false);
+            alg_rect box{};
+            box.w = side;
+            box.h = side;
+            box.x = on_right ? body.x + body.w - pad - side : body.x + pad;
+            box.y = body.y + (body.h - side) * 0.5f;
+
+            const int32_t is_checked = alg_button_is_checked(self);
+            const float radius = style_num(self, ALG_STYLE_BORDER_RADIUS, 4.0f);
+            const float border_w = style_num(self, ALG_STYLE_BORDER_WIDTH, 2.0f);
+            const alg_color bg = alg_widget_style_color(
+                self, ALG_STYLE_BACKGROUND, is_checked ? kCheckBgOn : alg_color{0, 0, 0, 0}, slot);
+            const alg_color border = alg_widget_style_color(
+                self, ALG_STYLE_BORDER_COLOR, is_checked ? kCheckBorderOn : kCheckBorderOff, slot);
+
+            if (bg.a > 0) alg_canvas_fill_round_rect(canvas, &box, radius, bg);
+            if (border.a > 0 && border_w > 0.0f) {
+                alg_canvas_stroke_round_rect(canvas, &box, radius, border, border_w);
+            }
+            if (is_checked) {
+                alg_point tick[6];
+                int32_t count = 0;
+                tick_polygon(box, count, tick, 0.16f);
+                const alg_color tick_color = alg_widget_style_color(
+                    self, ALGUI_STYLE_CHECK_COLOR, kCheckTick, slot);
+                alg_canvas_fill_polygon(canvas, tick, count, tick_color);
+            }
+
+            const char* text = alg_widget_get_text(self);
+            if (text != nullptr && text[0] != '\0') {
+                const alg_color fg = alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR,
+                                                           alg_color{232, 236, 244, 255}, slot);
+                const float gap = 8.0f;
+                alg_rect text_rect = body;
+                if (on_right) {
+                    text_rect.x = body.x + pad;
+                    text_rect.w = box.x - gap - text_rect.x;
+                } else {
+                    text_rect.x = box.x + side + gap;
+                    text_rect.w = body.x + body.w - pad - text_rect.x;
+                }
+                if (text_rect.w > 0.0f) {
+                    alg_canvas_draw_text(canvas, self, text, &text_rect, fg, ALG_ALIGN_LEFT,
+                                         ALG_VALIGN_MIDDLE);
+                }
+            }
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+// ---- 开关（对齐 ExDUIR Switch）--------------------------------------------
+//  ExDUIR 用一个 0..100 的 `nProgress` **同时**驱动轨道色渐变与滑块位移（见 _switch_paint）：
+//  这里照抄这个思路 —— 一个 0..1 的动画量既混色又定位，不会出现"颜色到了、滑块还没到"。
+//  不同的是动画时钟：那边是自己 SetTimer 推进度，这里用内核的 `request_frame`（不聚焦也停）。
+struct SwitchState {
+    uint32_t magic = 0;
+    float    anim = 0.0f;        ///< 0 = 关，1 = 开（含缓动的视觉量）
+    int32_t  animating = 0;
+};
+
+constexpr uint32_t kSwitchMagic = 0x53574954u;  // 'SWIT'
+
+constexpr alg_color kSwitchOff     = {74, 79, 92, 255};
+constexpr alg_color kSwitchOn      = {46, 134, 96, 255};
+constexpr alg_color kSwitchThumb   = {245, 246, 250, 255};
+
+int32_t ALG_CALL switch_proc(alg_widget* self, int32_t event,
+                             const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<SwitchState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kSwitchMagic;
+            state->anim = alg_button_is_checked(self) ? 1.0f : 0.0f;
+            state->animating = 0;
+            alg_button_set_checkable(self, 1);
+            return 1;
+
+        case ALG_WE_ACTIVATE: {
+            state->animating = 1;
+            alg_widget_request_frame(self, 16.0f);   // 帧时钟只在这时候要
+            return 1;
+        }
+
+        case ALG_WE_TICK: {
+            // 目标就是**逻辑值**（checked），不是"上次绘制时记下的目标"：
+            // 第一版把目标同步放在 PAINT 里，于是"没绘制过就 tick"时动画启动不了
+            // （无头测试当场抓到：那条路径在真窗口里恰好总是先绘制，所以很容易蒙混过关）。
+            const float target = alg_button_is_checked(self) ? 1.0f : 0.0f;
+            if (state->anim == target) {
+                state->animating = 0;
+                return 0;                                // 到位了：不再要帧
+            }
+            state->animating = 1;
+            const float duration = style_num(self, ALGUI_STYLE_SWITCH_DURATION, 160.0f);
+            const float step = info->delta / (duration > 1.0f ? duration : 1.0f);
+            if (state->anim < target) {
+                state->anim = clamp_float(state->anim + step, 0.0f, target);
+            } else {
+                state->anim = clamp_float(state->anim - step, target, 1.0f);
+            }
+            return state->anim != target ? 1 : 0;
+        }
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+
+            const int32_t slot = edit_slot(self);
+            const alg_rect body = alg_widget_get_bounds(self);
+
+            // 程序化改的 checked（algui_switch_set_on / JSON）也要动起来：不靠调用方记得要帧
+            const float target = alg_button_is_checked(self) ? 1.0f : 0.0f;
+            if (!state->animating && state->anim != target) {
+                state->animating = 1;
+                alg_widget_request_frame(self, 16.0f);
+            }
+
+            const float t = alg_easing_out_cubic(state->anim);
+            const float pad = style_num(self, ALG_STYLE_PADDING_X, 3.0f);
+            const float radius = style_num(self, ALG_STYLE_BORDER_RADIUS, body.h * 0.5f);
+            const float border_w = style_num(self, ALG_STYLE_BORDER_WIDTH, 0.0f);
+
+            const alg_color off = alg_widget_style_color(self, ALG_STYLE_BACKGROUND, kSwitchOff,
+                                                         ALG_STATE_NORMAL);
+            const alg_color on = alg_widget_style_color(self, ALG_STYLE_BACKGROUND, kSwitchOn,
+                                                        ALG_STATE_CHECKED);
+            const alg_color track = blend_color(off, on, t);
+
+            alg_canvas_fill_round_rect(canvas, &body, radius, track);
+            if (border_w > 0.0f) {
+                const alg_color border = alg_widget_style_color(
+                    self, ALG_STYLE_BORDER_COLOR, alg_color{0, 0, 0, 0}, slot);
+                if (border.a > 0) {
+                    alg_canvas_stroke_round_rect(canvas, &body, radius, border, border_w);
+                }
+            }
+
+            float side = body.h - pad * 2.0f;
+            if (side > body.w * 0.5f) side = body.w * 0.5f;
+            if (side < 4.0f) side = 4.0f;
+            const float travel = body.w - side - pad * 2.0f;
+            const float knob_x = body.x + pad + (travel > 0.0f ? travel * t : 0.0f);
+
+            const alg_color thumb = alg_widget_style_color(self, ALGUI_STYLE_THUMB_COLOR,
+                                                          kSwitchThumb, slot);
+            alg_rect knob{knob_x, body.y + (body.h - side) * 0.5f, side, side};
+            alg_canvas_fill_ellipse(canvas, &knob, thumb);
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+// ---- 进度条（对齐 ExDUIR ProgressBar）------------------------------------
+//  ExDUIR：圆角底 + 圆角前景 + 居中百分比文字，POS/RANGE/RADIUS/方向。这里换成
+//  `progress`（0..1 的样式属性）+ 方向 + 是否显示百分比 —— 于是 CSS 里写 `progress: 0.6` 就行。
+struct ProgressBarState { uint32_t magic = 0; };
+
+constexpr uint32_t kProgressMagic = 0x50524752u;  // 'PRGR'
+
+constexpr alg_color kProgressTrack = {58, 62, 74, 255};
+constexpr alg_color kProgressFill  = {62, 130, 214, 255};
+
+void progress_fill_rect(const alg_rect& body, float ratio, bool vertical, alg_rect& out) {
+    const float r = clamp_float(ratio, 0.0f, 1.0f);
+    if (vertical) {
+        out = alg_rect{body.x, body.y + body.h * (1.0f - r), body.w, body.h * r};
+    } else {
+        out = alg_rect{body.x, body.y, body.w * r, body.h};
+    }
+}
+
+int32_t ALG_CALL progress_bar_proc(alg_widget* self, int32_t event,
+                                   const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<ProgressBarState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kProgressMagic;
+            return 1;
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+
+            const int32_t slot = edit_slot(self);
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float radius = style_num(self, ALG_STYLE_BORDER_RADIUS, 8.0f);
+            const bool vertical = style_on(self, ALGUI_STYLE_ORIENTATION, false);
+            const float ratio = clamp_float(style_num(self, ALGUI_STYLE_PROGRESS, 0.0f), 0.0f, 1.0f);
+
+            const alg_color track = alg_widget_style_color(self, ALG_STYLE_BACKGROUND, kProgressTrack,
+                                                          slot);
+            alg_canvas_fill_round_rect(canvas, &body, radius, track);
+
+            alg_rect fill{};
+            progress_fill_rect(body, ratio, vertical, fill);
+            if (fill.w > 0.5f && fill.h > 0.5f) {
+                // 圆角要按细的那一侧夹一下：进度很小时，宽 3px 的块套 8px 圆角会画成怪形状
+                float fill_radius = radius;
+                const float limit = (vertical ? fill.w : fill.h) * 0.5f;
+                if (fill_radius > limit) fill_radius = limit;
+                const float along = (vertical ? fill.h : fill.w) * 0.5f;
+                if (fill_radius > along) fill_radius = along;
+                const alg_color color = alg_widget_style_color(self, ALGUI_STYLE_PROGRESS_COLOR,
+                                                              kProgressFill, slot);
+                alg_canvas_fill_round_rect(canvas, &fill, fill_radius, color);
+            }
+
+            if (style_on(self, ALGUI_STYLE_PROGRESS_TEXT, true)) {
+                char label[16];
+                const int percent = static_cast<int>(ratio * 100.0f + 0.5f);
+                std::snprintf(label, sizeof(label), "%d%%", percent);
+                const alg_color fg = alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR,
+                                                           alg_color{240, 244, 250, 255}, slot);
+                alg_canvas_draw_text(canvas, self, label, &body, fg, ALG_ALIGN_CENTER,
+                                     ALG_VALIGN_MIDDLE);
+            }
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+// ---- 滑块（对齐 ExDUIR SliderBar）-----------------------------------------
+//  ExDUIR：MIN/MAX/POS/BLOCK_SIZE/方向/滚轮调节，拖动靠"按下期间持续收到 mousemove"。
+//  这里值的来源是样式属性 `slider-value`（CSS/JSON 都能设初值），交互补齐：
+//    * 按下即跳到点击位置（与 ExDUIR 一致）
+//    * 按下期间持续跟随 —— 靠内核新增的"**指针捕获**"（Win32 SetCapture 语义）：
+//      没有它，指针一拖出轨道就断线，拖拽控件根本不能用
+//    * 键盘 ←/→/↑/↓ 按 `slider-step` 调、Home/End 到两端（ExDUIR 只有滚轮）
+//    * 值真的变了才回调（不是"按了多少次键"）
+struct SliderState {
+    uint32_t magic = 0;
+    int32_t  dragging = 0;
+    algui_slider_change_fn on_change = nullptr;
+    void*    user = nullptr;
+};
+
+constexpr uint32_t kSliderMagic = 0x534C4452u;  // 'SLDR'
+
+constexpr alg_color kSliderTrack = {58, 62, 74, 255};
+constexpr alg_color kSliderFill  = {62, 130, 214, 255};
+constexpr alg_color kSliderThumb = {236, 240, 248, 255};
+
+float slider_min(alg_widget* widget) { return style_num(widget, ALGUI_STYLE_SLIDER_MIN, 0.0f); }
+float slider_max(alg_widget* widget) {
+    const float hi = style_num(widget, ALGUI_STYLE_SLIDER_MAX, 100.0f);
+    const float lo = slider_min(widget);
+    return hi > lo ? hi : lo + 1.0f;                 // 上限非法时给一个安全区间，不做除零
+}
+float slider_value(alg_widget* widget) {
+    return clamp_float(style_num(widget, ALGUI_STYLE_SLIDER_VALUE, 0.0f), slider_min(widget),
+                       slider_max(widget));
+}
+
+void slider_commit(alg_widget* widget, SliderState* state, float value) {
+    const float clamped = clamp_float(value, slider_min(widget), slider_max(widget));
+    if (clamped == slider_value(widget)) return;      // 值没变：不写属性、不重绘、不回调
+    alg_widget_set_style_number(widget, ALGUI_STYLE_SLIDER_VALUE, clamped, ALG_STYLE_ANY_STATE);
+    if (state->on_change != nullptr) state->on_change(widget, clamped, state->user);
+}
+
+/// 滑块轨道 + 手柄的几何：控件内**居中**的一条细轨道，手柄直径默认取控件高度
+void slider_geometry(alg_widget* widget, alg_rect& track, float& thumb_side, float& ratio) {
+    const alg_rect body = alg_widget_get_bounds(widget);
+    const bool vertical = style_on(widget, ALGUI_STYLE_ORIENTATION, false);
+    float thumb = style_num(widget, ALGUI_STYLE_THUMB_SIZE, 0.0f);
+    if (thumb <= 0.0f) thumb = body.h;
+    if (thumb > body.h) thumb = body.h;
+    if (thumb < 8.0f) thumb = 8.0f;
+    const float thickness = style_num(widget, ALGUI_STYLE_TRACK_THICKNESS, 6.0f);
+
+    if (vertical) {
+        const float w = thickness < body.w ? thickness : body.w;
+        track = alg_rect{body.x + (body.w - w) * 0.5f, body.y + thumb * 0.5f, w,
+                         body.h - thumb > 1.0f ? body.h - thumb : 1.0f};
+    } else {
+        const float h = thickness < body.h ? thickness : body.h;
+        track = alg_rect{body.x + thumb * 0.5f, body.y + (body.h - h) * 0.5f,
+                         body.w - thumb > 1.0f ? body.w - thumb : 1.0f, h};
+    }
+    thumb_side = thumb;
+    const float lo = slider_min(widget);
+    const float hi = slider_max(widget);
+    ratio = (slider_value(widget) - lo) / (hi - lo);
+}
+
+/// 把指针位置换算成值。注意单位：事件给的是**控件内局部坐标**，而 slider_geometry 用的是
+/// 窗口坐标 —— 先加上控件原点再比，否则控件不在 (0,0) 时点击位置就全错了
+/// （第一版就是这么写的，测试里把滑块挪到 (10,300) 当场露馅）。
+float slider_value_at(alg_widget* widget, float local_x, float local_y) {
+    const alg_rect body = alg_widget_get_bounds(widget);
+    alg_rect track{};
+    float thumb = 0.0f;
+    float ratio = 0.0f;
+    slider_geometry(widget, track, thumb, ratio);
+    const bool vertical = style_on(widget, ALGUI_STYLE_ORIENTATION, false);
+    const float pos = vertical ? body.y + local_y : body.x + local_x;
+    const float start = vertical ? track.y : track.x;
+    const float length = vertical ? track.h : track.w;
+    float t = length > 0.5f ? (pos - start) / length : 0.0f;
+    t = clamp_float(t, 0.0f, 1.0f);
+    return slider_min(widget) + t * (slider_max(widget) - slider_min(widget));
+}
+
+int32_t ALG_CALL slider_proc(alg_widget* self, int32_t event,
+                             const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<SliderState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kSliderMagic;
+            state->dragging = 0;
+            state->on_change = nullptr;
+            state->user = nullptr;
+            return 1;
+
+        case ALG_WE_POINTER_DOWN:
+            state->dragging = 1;
+            slider_commit(self, state, slider_value_at(self, info->x, info->y));
+            alg_widget_invalidate(self);
+            return 1;
+
+        case ALG_WE_POINTER_MOVE:
+            if (!state->dragging) return 0;
+            slider_commit(self, state, slider_value_at(self, info->x, info->y));
+            alg_widget_invalidate(self);
+            return 1;
+
+        case ALG_WE_POINTER_UP:
+            if (state->dragging) {
+                slider_commit(self, state, slider_value_at(self, info->x, info->y));
+                state->dragging = 0;
+                alg_widget_invalidate(self);
+            }
+            return 1;
+
+        case ALG_WE_KEY_DOWN: {
+            const bool vertical = style_on(self, ALGUI_STYLE_ORIENTATION, false);
+            const float step = style_num(self, ALGUI_STYLE_SLIDER_STEP,
+                                        (slider_max(self) - slider_min(self)) / 100.0f);
+            const float current = slider_value(self);
+            switch (info->key) {
+                case ALG_KEY_LEFT:
+                case ALG_KEY_UP:
+                    slider_commit(self, state, current - step);
+                    break;
+                case ALG_KEY_RIGHT:
+                case ALG_KEY_DOWN:
+                    slider_commit(self, state, current + step);
+                    break;
+                case ALG_KEY_HOME:
+                    slider_commit(self, state, slider_min(self));
+                    break;
+                case ALG_KEY_END:
+                    slider_commit(self, state, slider_max(self));
+                    break;
+                case ALG_KEY_TAB:
+                    return 0;                        // Tab 放行：焦点导航
+                default:
+                    (void)vertical;
+                    return 1;                        // 别的键认领掉，别落到默认逻辑
+            }
+            alg_widget_invalidate(self);
+            return 1;
+        }
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+
+            const int32_t slot = edit_slot(self);
+            const alg_rect body = alg_widget_get_bounds(self);
+            alg_rect track{};
+            float thumb = 0.0f;
+            float ratio = 0.0f;
+            slider_geometry(self, track, thumb, ratio);
+            const bool vertical = style_on(self, ALGUI_STYLE_ORIENTATION, false);
+            const float radius = track.h * 0.5f;
+
+            const alg_color track_color = alg_widget_style_color(self, ALG_STYLE_BACKGROUND,
+                                                                 kSliderTrack, slot);
+            alg_canvas_fill_round_rect(canvas, &track, radius, track_color);
+
+            alg_rect filled = track;                 // 已走过的一段（ExDUIR 没有，但很常见）
+            if (vertical) {
+                const float used = track.h * ratio;
+                filled.y = track.y + track.h - used;
+                filled.h = used;
+            } else {
+                filled.w = track.w * ratio;
+            }
+            if (filled.w > 0.5f && filled.h > 0.5f) {
+                const alg_color fill_color = alg_widget_style_color(
+                    self, ALGUI_STYLE_PROGRESS_COLOR, kSliderFill, slot);
+                alg_canvas_fill_round_rect(canvas, &filled, radius, fill_color);
+            }
+
+            // 手柄：沿轨道线性插值（ExDUIR 是 BLOCK_SIZE 的圆角块，这里是圆 —— 更像现代滑块）
+            const float travel = vertical ? track.h : track.w;
+            const float cx = vertical ? track.x + track.w * 0.5f : track.x + travel * ratio;
+            const float cy = vertical ? track.y + travel * ratio : track.y + track.h * 0.5f;
+            alg_rect knob{cx - thumb * 0.5f, cy - thumb * 0.5f, thumb, thumb};
+            const alg_color thumb_color = alg_widget_style_color(self, ALGUI_STYLE_THUMB_COLOR,
+                                                                kSliderThumb, slot);
+            alg_canvas_fill_ellipse(canvas, &knob, thumb_color);
+            if (style_on(self, ALGUI_STYLE_FOCUS_RING, true) &&
+                alg_widget_get_state(self) == ALG_STATE_FOCUSED) {
+                alg_rect ring = shrink_rect(knob, -2.0f, -2.0f);
+                alg_canvas_stroke_round_rect(canvas, &ring, thumb * 0.5f + 2.0f,
+                                             alg_color{96, 150, 220, 200}, 2.0f);
+            }
+            (void)body;
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+// ---- 分组框（对齐 ExDUIR GroupBox）----------------------------------------
+//  纯容器：圆角边框 + 标题压在顶边上。标题用控件文本（alg_widget_set_text / JSON 的 text），
+//  所以不需要额外的 API；子控件照常加在它里面（嵌套容器）。
+//  画法顺序很关键：先填内部 → 再描边 → **再用背景色把标题那一小段边框盖掉** → 最后写字。
+//  顺序反了就成了"文字压在边框上"的糊样。
+struct GroupBoxState { uint32_t magic = 0; };
+
+constexpr uint32_t kGroupMagic = 0x47525042u;  // 'GRPB'
+
+constexpr alg_color kGroupBorder = {74, 79, 92, 255};
+
+int32_t ALG_CALL group_box_proc(alg_widget* self, int32_t event,
+                                const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<GroupBoxState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kGroupMagic;
+            return 1;
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+
+            const int32_t slot = edit_slot(self);
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float radius = style_num(self, ALG_STYLE_BORDER_RADIUS, 10.0f);
+            const float border_w = style_num(self, ALG_STYLE_BORDER_WIDTH, 1.0f);
+            const float pad_x = style_num(self, ALG_STYLE_PADDING_X, 12.0f);
+            const alg_color bg = alg_widget_style_color(self, ALG_STYLE_BACKGROUND,
+                                                       alg_color{32, 33, 36, 255}, slot);
+            const alg_color border = alg_widget_style_color(self, ALG_STYLE_BORDER_COLOR,
+                                                           kGroupBorder, slot);
+
+            alg_canvas_fill_round_rect(canvas, &body, radius, bg);
+            if (border_w > 0.0f && border.a > 0) {
+                alg_canvas_stroke_round_rect(canvas, &body, radius, border, border_w);
+            }
+
+            const char* title = alg_widget_get_text(self);
+            if (title != nullptr && title[0] != '\0') {
+                const alg_size size = alg_canvas_measure_text(canvas, self, title, body.w);
+                const float chip_h = size.h > 0.0f ? size.h : 16.0f;
+                // 标题压在顶边上：用背景色盖掉那一小段边框，再写字
+                alg_rect chip{body.x + pad_x - 4.0f, body.y - chip_h * 0.5f - 1.0f,
+                              size.w + 8.0f, chip_h + 2.0f};
+                alg_canvas_fill_rect(canvas, &chip, bg);
+                const alg_color fg = alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR,
+                                                           alg_color{190, 196, 208, 255}, slot);
+                alg_canvas_draw_text(canvas, self, title, &chip, fg, ALG_ALIGN_LEFT,
+                                     ALG_VALIGN_MIDDLE);
+            }
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
 /// 注册一个控件类的小工具
 bool register_class(alg_engine* engine, const char* name, uint32_t user_data_size,
-                    alg_widget_proc proc, int32_t cursor = ALG_CURSOR_HAND) {
+                    alg_widget_proc proc, int32_t cursor = ALG_CURSOR_HAND,
+                    uint32_t flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE) {
     alg_widget_class cls{};
     cls.struct_size = sizeof(cls);
     cls.class_name_utf8 = name;
     cls.user_data_size = user_data_size;
-    cls.flags = ALG_WCF_INTERACTIVE | ALG_WCF_FOCUSABLE;
+    cls.flags = flags;
     cls.cursor = cursor;
     cls.proc = proc;
     cls.user = nullptr;
@@ -773,6 +1379,25 @@ int32_t ALG_CALL algui_extras_register(alg_engine* engine) {
     // 编辑框用文本光标（I 型），其余同类交互控件用手型
     if (register_class(engine, ALGUI_CLASS_EDIT_BOX, sizeof(EditBoxState), &edit_box_proc,
                        ALG_CURSOR_TEXT)) {
+        ++registered;
+    }
+    // 第二批：复选框 / 开关 / 进度条 / 滑块 / 分组框（对齐 ExDUIR 的同名控件）
+    // 进度条与分组框是**纯展示**：不参与命中、不聚焦（flags = 0），点它们等于点父容器
+    if (register_class(engine, ALGUI_CLASS_CHECK_BOX, sizeof(CheckBoxState), &check_box_proc)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_SWITCH, sizeof(SwitchState), &switch_proc)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_PROGRESS_BAR, sizeof(ProgressBarState),
+                       &progress_bar_proc, ALG_CURSOR_ARROW, 0u)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_SLIDER, sizeof(SliderState), &slider_proc)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_GROUP_BOX, sizeof(GroupBoxState), &group_box_proc,
+                       ALG_CURSOR_ARROW, 0u)) {
         ++registered;
     }
     return registered;
@@ -946,6 +1571,77 @@ void ALG_CALL algui_edit_box_set_placeholder(alg_widget* widget, const char* tex
 void ALG_CALL algui_edit_box_focus(alg_widget* widget) {
     if (state_of(widget, kEditMagic) == nullptr) return;
     alg_widget_set_focus(widget);      // 聚焦事件 → 光标开始闪（不需要在这里碰私有状态）
+}
+
+// ---- 复选框 / 开关 ----
+// 勾选状态就是内核的 checked（复合框的点击翻转、空格激活都由内核做），这里只做类型校验，
+// 让"把编辑框句柄传给复选框 setter"这种事被静默拒绝而不是写坏别人的状态。
+void ALG_CALL algui_check_box_set_checked(alg_widget* widget, int32_t checked) {
+    if (state_of(widget, kCheckMagic) == nullptr) return;
+    alg_button_set_checked(widget, checked);
+    alg_widget_invalidate(widget);
+}
+
+int32_t ALG_CALL algui_check_box_is_checked(alg_widget* widget) {
+    if (state_of(widget, kCheckMagic) == nullptr) return 0;
+    return alg_button_is_checked(widget);
+}
+
+void ALG_CALL algui_switch_set_on(alg_widget* widget, int32_t on) {
+    if (state_of(widget, kSwitchMagic) == nullptr) return;
+    alg_button_set_checked(widget, on);
+    // 动画由 tick 推进；这里只把"该动了"这件事交给控件自己（下一次绘制会要帧）
+    alg_widget_invalidate(widget);
+}
+
+int32_t ALG_CALL algui_switch_is_on(alg_widget* widget) {
+    if (state_of(widget, kSwitchMagic) == nullptr) return 0;
+    return alg_button_is_checked(widget);
+}
+
+float ALG_CALL algui_switch_anim(alg_widget* widget) {
+    const auto* state = static_cast<const SwitchState*>(state_of(widget, kSwitchMagic));
+    return state != nullptr ? state->anim : 0.0f;
+}
+
+// ---- 进度条 ----
+void ALG_CALL algui_progress_bar_set_progress(alg_widget* widget, float progress) {
+    if (state_of(widget, kProgressMagic) == nullptr) return;
+    alg_widget_set_style_number(widget, ALGUI_STYLE_PROGRESS, clamp_float(progress, 0.0f, 1.0f),
+                                ALG_STYLE_ANY_STATE);
+}
+
+float ALG_CALL algui_progress_bar_progress(alg_widget* widget) {
+    if (state_of(widget, kProgressMagic) == nullptr) return 0.0f;
+    return clamp_float(style_num(widget, ALGUI_STYLE_PROGRESS, 0.0f), 0.0f, 1.0f);
+}
+
+// ---- 滑块 ----
+void ALG_CALL algui_slider_set_value(alg_widget* widget, float value) {
+    if (state_of(widget, kSliderMagic) == nullptr) return;
+    alg_widget_set_style_number(widget, ALGUI_STYLE_SLIDER_VALUE,
+                                clamp_float(value, slider_min(widget), slider_max(widget)),
+                                ALG_STYLE_ANY_STATE);
+}
+
+float ALG_CALL algui_slider_value(alg_widget* widget) {
+    if (state_of(widget, kSliderMagic) == nullptr) return 0.0f;
+    return slider_value(widget);
+}
+
+void ALG_CALL algui_slider_set_range(alg_widget* widget, float min_value, float max_value) {
+    if (state_of(widget, kSliderMagic) == nullptr) return;
+    if (max_value <= min_value) return;                 // 非法区间：拒绝，而不是留下除零的坑
+    alg_widget_set_style_number(widget, ALGUI_STYLE_SLIDER_MIN, min_value, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_number(widget, ALGUI_STYLE_SLIDER_MAX, max_value, ALG_STYLE_ANY_STATE);
+    algui_slider_set_value(widget, slider_value(widget));   // 夹回新区间
+}
+
+void ALG_CALL algui_slider_on_change(alg_widget* widget, algui_slider_change_fn fn, void* user) {
+    auto* state = static_cast<SliderState*>(state_of(widget, kSliderMagic));
+    if (state == nullptr) return;
+    state->on_change = fn;
+    state->user = user;
 }
 
 } // extern "C"

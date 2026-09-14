@@ -149,6 +149,12 @@ if(ALGUI_BUILD_DECL)
   target_compile_definitions(algui_edit_box_test PRIVATE ALGUI_EDIT_TEST_HAS_DECL=1)
 endif()
 
+# 第二批扩展控件：复选 / 开关 / 进度条 / 滑块 / 分组框
+# （含"指针捕获"这条内核能力的断言：滑块拖出控件矩形还要继续跟手）
+add_executable(algui_controls_test tests/extras/controls_test.cpp)
+target_include_directories(algui_controls_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_controls_test PRIVATE algui)
+
 if(ALGUI_BUILD_DECL)
   # 样式表解析/层叠的断言测试（语义钉死：特异性、伪类槽、变量、以及"不支持的必须报出来"）
   add_executable(algui_decl_test tests/decl/stylesheet_test.cpp)

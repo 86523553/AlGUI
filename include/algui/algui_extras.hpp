@@ -126,6 +126,77 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+//  第二批：复选 / 开关 / 进度条 / 滑块 / 分组框
+// ---------------------------------------------------------------------------
+class CheckBox : public WidgetApi<CheckBox> {
+public:
+    CheckBox() = default;
+    explicit CheckBox(alg_widget* handle) : WidgetApi<CheckBox>(handle) {}
+
+    CheckBox& checked(bool on = true) { algui_check_box_set_checked(handle_, on ? 1 : 0); return *this; }
+    bool      is_checked() const { return algui_check_box_is_checked(handle_) != 0; }
+};
+
+class Switch : public WidgetApi<Switch> {
+public:
+    Switch() = default;
+    explicit Switch(alg_widget* handle) : WidgetApi<Switch>(handle) {}
+
+    /// on = true 时开（checkable 由控件自己设，不需要调用方记得）
+    Switch& on(bool value = true) { algui_switch_set_on(handle_, value ? 1 : 0); return *this; }
+    bool    is_on() const { return algui_switch_is_on(handle_) != 0; }
+    /// 视觉进度 0..1（动画途中是中间值）
+    float   anim() const { return algui_switch_anim(handle_); }
+    /// 动画时长（毫秒）—— 走样式属性，等于 CSS 里的 switch-duration
+    Switch& duration(float ms) {
+        alg_widget_set_style_number(handle_, ALGUI_STYLE_SWITCH_DURATION, ms, ALG_STYLE_ANY_STATE);
+        return *this;
+    }
+};
+
+class ProgressBar : public WidgetApi<ProgressBar> {
+public:
+    ProgressBar() = default;
+    explicit ProgressBar(alg_widget* handle) : WidgetApi<ProgressBar>(handle) {}
+
+    ProgressBar& progress(float value) { algui_progress_bar_set_progress(handle_, value); return *this; }
+    float       progress() const { return algui_progress_bar_progress(handle_); }
+    ProgressBar& text(bool show = true) {
+        alg_widget_set_style_number(handle_, ALGUI_STYLE_PROGRESS_TEXT, show ? 1.0f : 0.0f,
+                                    ALG_STYLE_ANY_STATE);
+        return *this;
+    }
+};
+
+class Slider : public WidgetApi<Slider> {
+public:
+    Slider() = default;
+    explicit Slider(alg_widget* handle) : WidgetApi<Slider>(handle) {}
+
+    Slider& range(float min_value, float max_value) {
+        algui_slider_set_range(handle_, min_value, max_value);
+        return *this;
+    }
+    Slider& value(float v) { algui_slider_set_value(handle_, v); return *this; }
+    Slider& step(float s) {
+        alg_widget_set_style_number(handle_, ALGUI_STYLE_SLIDER_STEP, s, ALG_STYLE_ANY_STATE);
+        return *this;
+    }
+    Slider& on_change(algui_slider_change_fn fn, void* user = nullptr) {
+        algui_slider_on_change(handle_, fn, user);
+        return *this;
+    }
+    float value() const { return algui_slider_value(handle_); }
+};
+
+/// 分组框：标题就是控件文本，子控件加在它里面
+class GroupBox : public WidgetApi<GroupBox> {
+public:
+    GroupBox() = default;
+    explicit GroupBox(alg_widget* handle) : WidgetApi<GroupBox>(handle) {}
+};
+
+// ---------------------------------------------------------------------------
 //  注册入口：一个对象管住"注册过没注册过"
 // ---------------------------------------------------------------------------
 class Extras {
@@ -134,7 +205,7 @@ public:
     explicit Extras(const Engine& engine) : Extras(engine.handle()) {}
 
     /// 扩展控件类的个数（algui_extras_register 全部注册成功时就是这个数）
-    static constexpr int kClassCount = 3;
+    static constexpr int kClassCount = 8;
     bool ok() const noexcept { return registered_ == kClassCount; }
     int  registered() const noexcept { return registered_; }
 
@@ -164,6 +235,32 @@ inline EditBox edit_box(const Ui& ui, const alg_rect& r, const char* text_utf8 =
     alg_widget* w = alg_widget_create_ex(ui.handle(), ALGUI_CLASS_EDIT_BOX, &r);
     EditBox box(w);
     if (text_utf8 != nullptr && text_utf8[0] != '\0') box.text(text_utf8);
+    return box;
+}
+
+inline CheckBox check_box(const Ui& ui, const alg_rect& r, const char* text_utf8 = "") {
+    alg_widget* w = alg_widget_create_ex(ui.handle(), ALGUI_CLASS_CHECK_BOX, &r);
+    CheckBox box(w);
+    if (text_utf8 != nullptr && text_utf8[0] != '\0') box.text(text_utf8);
+    return box;
+}
+
+inline Switch toggle(const Ui& ui, const alg_rect& r) {
+    return Switch(alg_widget_create_ex(ui.handle(), ALGUI_CLASS_SWITCH, &r));
+}
+
+inline ProgressBar progress_bar(const Ui& ui, const alg_rect& r) {
+    return ProgressBar(alg_widget_create_ex(ui.handle(), ALGUI_CLASS_PROGRESS_BAR, &r));
+}
+
+inline Slider slider(const Ui& ui, const alg_rect& r) {
+    return Slider(alg_widget_create_ex(ui.handle(), ALGUI_CLASS_SLIDER, &r));
+}
+
+inline GroupBox group_box(const Ui& ui, const alg_rect& r, const char* title_utf8 = "") {
+    alg_widget* w = alg_widget_create_ex(ui.handle(), ALGUI_CLASS_GROUP_BOX, &r);
+    GroupBox box(w);
+    if (title_utf8 != nullptr && title_utf8[0] != '\0') box.text(title_utf8);
     return box;
 }
 
