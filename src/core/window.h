@@ -28,6 +28,8 @@ struct WindowDesc {
     std::string title_utf8{"AlGUI"};
     int         width = 800;
     int         height = 600;
+    bool        resizable = true;
+    bool        frameless = false;   ///< 自绘标题栏：客户区 = 整窗，圆角/投影交给系统
 };
 
 class Window final : public WindowCallbacks {
@@ -62,6 +64,17 @@ public:
     /// 帧调度：动画控件通过它要下一帧
     void request_frame(float delay_ms = 16.0f);
     void cancel_frame();
+
+    // ---- 无边框窗口（自绘标题栏）----
+    /// 拖拽带（客户区坐标）：按住这条带子 = 拖窗口。传空矩形关掉
+    void set_drag_band(const RectF& band);
+    void set_resize_border(int pixels);
+    void minimize();
+    void toggle_maximize();
+    bool is_maximized() const;
+    void request_close();
+    void set_topmost(bool topmost);
+    bool toggle_topmost();
 
     /// 离屏渲染成 PNG（无头自检 / 截图）；w/h <= 0 时取客户区尺寸
     bool render_offscreen_png(const std::string& path_utf8, int w, int h);

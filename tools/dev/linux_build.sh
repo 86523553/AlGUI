@@ -30,6 +30,9 @@ echo "=== 编辑框 + 字符输入通路断言（字符簇光标 / 控制键 / �
 echo "=== 第二批扩展控件断言（复选 / 开关 / 进度条 / 滑块 / 分组框 + 指针捕获） ==="
 "$BUILD_DIR/algui_controls_test"
 
+echo "=== dashboard 示例自检（无边框窗体 + 自绘标题栏，离屏渲染） ==="
+"$BUILD_DIR/algui_dashboard" --selftest
+
 echo "=== 无头自检（离屏 → PNG，无需 DISPLAY） ==="
 # 从**源码根目录**跑：素材查找顺序里有编译期注入的工程根，但声明式层的 "@gear"
 # 是按声明路径（assets/...）相对 cwd 解的 —— 从 build 目录跑会报"素材读不出来"。

@@ -155,6 +155,11 @@ add_executable(algui_controls_test tests/extras/controls_test.cpp)
 target_include_directories(algui_controls_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(algui_controls_test PRIVATE algui)
 
+# dashboard 示例：无边框自绘标题栏的"现代后台"窗口（照着 ExDUIR demo_dashboard 的观感复刻）
+# 它是 v0.9 那批窗口/排版/滚动/数据控件能力的**验收场**：每加一块能力，这里就多一排断言
+add_executable(algui_dashboard demo/dashboard.cpp)
+target_link_libraries(algui_dashboard PRIVATE algui)
+
 if(ALGUI_BUILD_DECL)
   # 样式表解析/层叠的断言测试（语义钉死：特异性、伪类槽、变量、以及"不支持的必须报出来"）
   add_executable(algui_decl_test tests/decl/stylesheet_test.cpp)

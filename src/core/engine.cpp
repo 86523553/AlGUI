@@ -71,15 +71,12 @@ void Engine::shutdown() {
     initialized_ = false;
 }
 
-Window* Engine::create_window(const std::string& title_utf8, int width, int height) {    if (!initialized_) {
+Window* Engine::create_window(const WindowDesc& desc) {
+    if (!initialized_) {
         set_error("引擎未初始化");
         return nullptr;
     }
     auto win = std::make_unique<Window>(*this);
-    WindowDesc desc;
-    desc.title_utf8 = title_utf8;
-    desc.width = width;
-    desc.height = height;
 
     std::string err;
     if (!win->create(desc, err)) {

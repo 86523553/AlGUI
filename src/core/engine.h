@@ -25,6 +25,7 @@ class Platform;
 class RenderBackend;
 class Widget;
 class Window;
+struct WindowDesc;   ///< 定义在 window.h（engine.h 只按引用收它，不把 window.h 拉进来）
 
 struct EngineConfig {
     std::string default_font_utf8{"Microsoft YaHei UI"};
@@ -66,7 +67,7 @@ public:
     // ---- 后端能力（运行期数据，替代散落的 #ifdef）----
     Capabilities capabilities() const;
 
-    Window* create_window(const std::string& title_utf8, int width, int height);
+    Window* create_window(const WindowDesc& desc);
     void    destroy_window(Window* w);
 
     int  run();

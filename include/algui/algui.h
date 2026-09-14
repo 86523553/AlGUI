@@ -106,6 +106,11 @@ typedef struct alg_engine_desc {
 } alg_engine_desc;
 
 #define ALG_WINDOW_RESIZABLE 0x1u
+/* 无边框窗口（自绘标题栏）：客户区 = 整个窗口，系统标题栏/边框不再绘制。
+   圆角与投影交给**系统**（Windows 上是 DWM，Win11 起有效；X11 上去掉窗口管理器装饰）——
+   这样画布仍是不透明的，ClearType 文字清晰度不受影响。
+   自己画标题栏时用 alg_window_set_drag_band 标出可拖拽的那条带子。 */
+#define ALG_WINDOW_FRAMELESS 0x2u
 
 typedef struct alg_window_desc {
     uint32_t    struct_size;        /* = sizeof(alg_window_desc) */
@@ -140,6 +145,26 @@ ALG_API void        ALG_CALL alg_window_inject_mouse(alg_window* window, int32_t
    已知缺口：X11 侧要给输入法候选窗定位/设置 WM 属性时需要真 XID，那一步等 XIC 一起做，
    所以现在 Linux 上这个返回值只在后端内部有意义（测试里是用 XQueryTree 认领自己那个窗口的）。 */
 ALG_API void*       ALG_CALL alg_window_native_handle(alg_window* window);
+
+/* ---- 无边框窗口（自绘标题栏）--------------------------------------------
+   典型用法：
+     window = alg_window_create(engine, &desc{ .flags = ALG_WINDOW_FRAMELESS });
+     alg_window_set_drag_band(window, &(alg_rect){0, 0, client_w - 96, 40});   // 标题栏那条带子
+     画三个按钮 → 分别调 alg_window_minimize / alg_window_toggle_maximize / alg_window_request_close
+   客户区坐标（不含任何系统装饰）。传 NULL 关掉拖拽区。 */
+ALG_API void ALG_CALL alg_window_set_drag_band(alg_window* window, const alg_rect* band);
+/* 边缘缩放带的宽度（像素，0 = 不可缩放）。默认 8；只有当窗口带 ALG_WINDOW_RESIZABLE 时生效 */
+ALG_API void ALG_CALL alg_window_set_resize_border(alg_window* window, int32_t pixels);
+
+/* 窗口动作（标题栏按钮用）。桌面环境没有窗口管理器时（比如 Xvfb）尽力而为，失败不报错 */
+ALG_API void ALG_CALL alg_window_minimize(alg_window* window);
+ALG_API void ALG_CALL alg_window_toggle_maximize(alg_window* window);
+ALG_API int  ALG_CALL alg_window_is_maximized(alg_window* window);
+/* 请求关闭：会走正常的 Close 事件（引擎据此退出），**不是** 立刻销毁 —— 销毁用 alg_window_destroy */
+ALG_API void ALG_CALL alg_window_request_close(alg_window* window);
+/* 置顶（监控类工具常驻前台）。toggle 版本返回**切换后**的状态 */
+ALG_API void ALG_CALL alg_window_set_topmost(alg_window* window, int topmost);
+ALG_API int  ALG_CALL alg_window_toggle_topmost(alg_window* window);
 
 /* ---- 控件 -------------------------------------------------------------- */
 ALG_API alg_widget* ALG_CALL alg_container_create(alg_widget* parent, const alg_rect* rect);

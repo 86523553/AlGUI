@@ -19,7 +19,11 @@ Window::~Window() {
 }
 
 bool Window::create(const WindowDesc& desc, std::string& err) {
-    native_ = engine_.platform().create_window(desc.title_utf8, desc.width, desc.height, *this, err);
+    WindowStyle style{};
+    style.resizable = desc.resizable;
+    style.frameless = desc.frameless;
+    native_ = engine_.platform().create_window(desc.title_utf8, desc.width, desc.height, style,
+                                              *this, err);
     if (native_ == nullptr) return false;
 
     client_ = engine_.platform().client_size(native_);
@@ -74,8 +78,61 @@ void Window::cancel_frame() {
     if (native_ != nullptr) engine_.platform().cancel_frame(native_);
 }
 
+// ------------------------------------------------------ 无边框窗口动作 ----
+void Window::set_drag_band(const RectF& band) {
+    if (native_ == nullptr) return;
+    engine_.platform().set_drag_band(native_, band);
+}
+
+void Window::set_resize_border(int pixels) {
+    if (native_ == nullptr) return;
+    engine_.platform().set_resize_border(native_, pixels);
+}
+
+void Window::minimize() {
+    if (native_ != nullptr) engine_.platform().window_action(native_, WindowAction::Minimize);
+}
+
+void Window::toggle_maximize() {
+    if (native_ == nullptr) return;
+    engine_.platform().window_action(native_, WindowAction::ToggleMaximize);
+    // 最大化/还原会改变客户区尺寸：系统随后会发 Resize，但无头环境（Xvfb 没有 WM）不会。
+    // 这里主动对齐一次，让"点最大化后立刻取尺寸"也拿到正确值。
+    const SizeF size = engine_.platform().client_size(native_);
+    if (size.w > 0.0f && size.h > 0.0f && (size.w != client_.w || size.h != client_.h)) {
+        handle_resize(static_cast<int>(size.w), static_cast<int>(size.h));
+    }
+}
+
+bool Window::is_maximized() const {
+    if (native_ == nullptr) return false;
+    return engine_.platform().is_maximized(native_);
+}
+
+void Window::request_close() {
+    if (native_ != nullptr) engine_.platform().window_action(native_, WindowAction::RequestClose);
+}
+
+void Window::set_topmost(bool topmost) {
+    if (native_ == nullptr) return;
+    if (engine_.platform().window_action(native_, WindowAction::ToggleTopmost) != (topmost ? 1 : 0)) {
+        engine_.platform().window_action(native_, WindowAction::ToggleTopmost);   // 只在需要时切
+    }
+}
+
+bool Window::toggle_topmost() {
+    if (native_ == nullptr) return false;
+    return engine_.platform().window_action(native_, WindowAction::ToggleTopmost) != 0;
+}
+
 void Window::ensure_surface(int w, int h) {
     if (w <= 0 || h <= 0) return;
+    // 原生句柄还没拿到时**绝不能**建表面：`create_window` 期间平台可能同步回调 resize
+    // （Windows 后端给无边框窗口补 SWP_FRAMECHANGED 就会），而那时 `native_` 还没赋值 ——
+    // 传 nullptr 进去会建出一个**离屏**表面，之后只会被 resize、永远不会 present，
+    // 窗口于是白得像什么都没画（这个 bug 就是这样现形的：无边框窗口一片空白）。
+    // 尺寸已经记在 client_ 里，第一次 WM_PAINT 会用正确的尺寸建窗口表面。
+    if (native_ == nullptr) return;
     if (!surface_) {
         surface_.reset(engine_.render().create_window_surface(native_, w, h));
     } else {

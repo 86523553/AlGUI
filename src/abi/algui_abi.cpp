@@ -265,16 +265,56 @@ alg_window* ALG_CALL alg_window_create(alg_engine* engine, const alg_window_desc
     alg::Engine* e = as_engine(engine);
     if (e == nullptr) { set_global_error("engine 句柄为 NULL"); return nullptr; }
 
-    std::string title = "AlGUI";
-    int width = 800;
-    int height = 600;
+    alg::WindowDesc window{};
     if (desc != nullptr) {
-        if (desc->title_utf8 != nullptr) title = desc->title_utf8;
-        if (desc->width > 0) width = desc->width;
-        if (desc->height > 0) height = desc->height;
+        if (desc->title_utf8 != nullptr) window.title_utf8 = desc->title_utf8;
+        if (desc->width > 0) window.width = desc->width;
+        if (desc->height > 0) window.height = desc->height;
+        window.frameless = (desc->flags & ALG_WINDOW_FRAMELESS) != 0;
+        // 无边框窗口默认就带缩放边（WS_THICKFRAME / 边缘拖拽）——除非显式说不要
+        window.resizable = window.frameless || (desc->flags & ALG_WINDOW_RESIZABLE) != 0;
+    } else {
+        window.resizable = true;
     }
-    alg::Window* win = e->create_window(title, width, height);
+    alg::Window* win = e->create_window(window);
     return window_handle(win);
+}
+
+// ---- 无边框窗口（自绘标题栏）---------------------------------------------
+void ALG_CALL alg_window_set_drag_band(alg_window* window, const alg_rect* band) {
+    if (alg::Window* w = as_window(window)) {
+        w->set_drag_band(band != nullptr ? to_rect(*band) : alg::RectF{});
+    }
+}
+
+void ALG_CALL alg_window_set_resize_border(alg_window* window, int32_t pixels) {
+    if (alg::Window* w = as_window(window)) w->set_resize_border(pixels);
+}
+
+void ALG_CALL alg_window_minimize(alg_window* window) {
+    if (alg::Window* w = as_window(window)) w->minimize();
+}
+
+void ALG_CALL alg_window_toggle_maximize(alg_window* window) {
+    if (alg::Window* w = as_window(window)) w->toggle_maximize();
+}
+
+int ALG_CALL alg_window_is_maximized(alg_window* window) {
+    alg::Window* w = as_window(window);
+    return w != nullptr && w->is_maximized() ? 1 : 0;
+}
+
+void ALG_CALL alg_window_request_close(alg_window* window) {
+    if (alg::Window* w = as_window(window)) w->request_close();
+}
+
+void ALG_CALL alg_window_set_topmost(alg_window* window, int topmost) {
+    if (alg::Window* w = as_window(window)) w->set_topmost(topmost != 0);
+}
+
+int ALG_CALL alg_window_toggle_topmost(alg_window* window) {
+    alg::Window* w = as_window(window);
+    return w != nullptr && w->toggle_topmost() ? 1 : 0;
 }
 
 void ALG_CALL alg_window_show(alg_window* window) {

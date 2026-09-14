@@ -97,6 +97,20 @@ struct WindowCallbacks {
     virtual void on_event(const Event& ev) = 0;
 };
 
+/// 窗口形态（core 从 alg_window_desc.flags 翻译过来，后端只认这几个布尔）
+struct WindowStyle {
+    bool resizable = true;
+    bool frameless = false;   ///< 自绘标题栏：客户区 = 整窗，圆角/投影交给系统
+};
+
+/// 窗口动作（标题栏按钮触发）。值语义，后端各自映射
+enum class WindowAction {
+    Minimize = 0,
+    ToggleMaximize,
+    RequestClose,
+    ToggleTopmost
+};
+
 /// 平台后端：窗口生命周期 + 消息泵 + 帧调度
 class Platform {
 public:
@@ -107,7 +121,8 @@ public:
 
     /// 返回原生窗口句柄（以 void* 传递，core 不解释它）
     virtual void* create_window(const std::string& title_utf8, int w, int h,
-                                WindowCallbacks& cb, std::string& err) = 0;
+                                const WindowStyle& style, WindowCallbacks& cb,
+                                std::string& err) = 0;
     virtual void  destroy_window(void* native) = 0;
     virtual void  show_window(void* native) = 0;
     virtual void  invalidate(void* native) = 0;
@@ -116,6 +131,14 @@ public:
     /// 设置窗口当前光标（值语义为 alg::Cursor）
     virtual void  set_cursor(void* native, int cursor) = 0;
     virtual SizeF client_size(void* native) = 0;
+
+    /// 无边框窗口的"自绘标题栏"支持：这条带子（客户区坐标）按住 = 拖动窗口
+    virtual void  set_drag_band(void* native, const RectF& band) = 0;
+    /// 边缘缩放带宽度（0 = 不可缩放）
+    virtual void  set_resize_border(void* native, int pixels) = 0;
+    /// 窗口动作；ToggleTopmost 返回**切换后**是否置顶，其余忽略返回值
+    virtual int   window_action(void* native, WindowAction action) = 0;
+    virtual bool  is_maximized(void* native) = 0;
 
     /// 帧调度：delay_ms 后投递一个 Timer 事件（动画驱动）。0 表示下一帧尽快
     virtual void  request_frame(void* native, float delay_ms) = 0;

@@ -100,6 +100,17 @@ struct X11Window {
     // Expose 累积：X11 一次失效可能拆成多个 Expose，count==0 时才算齐
     RectF  pending_expose{};
     bool   has_expose = false;
+
+    // 无边框窗口（自绘标题栏）
+    bool   frameless = false;
+    bool   has_drag_band = false;
+    RectF  drag_band{};              ///< 客户区坐标
+    int    resize_border = 8;
+    bool   dragging = false;         ///< 无窗口管理器时的手动拖动（Xvfb 里就靠它）
+    int    drag_start_x = 0;         ///< 拖动起点（根窗口坐标）
+    int    drag_start_y = 0;
+    int    drag_win_x = 0;           ///< 拖动开始时窗口的位置
+    int    drag_win_y = 0;
 };
 
 /// Cairo 的 rgb 是 0..1 非预乘；AlGUI 的 Color 是 0..255 RGBA
@@ -647,7 +658,7 @@ public:
     void shutdown() override;
 
     void* create_window(const std::string& title_utf8, int w, int h,
-                        WindowCallbacks& cb, std::string& err) override;
+                        const WindowStyle& style, WindowCallbacks& cb, std::string& err) override;
     void destroy_window(void* native) override;
     void show_window(void* native) override;
     void invalidate(void* native) override;
@@ -656,6 +667,10 @@ public:
     SizeF client_size(void* native) override;
     void request_frame(void* native, float delay_ms) override;
     void cancel_frame(void* native) override;
+    void set_drag_band(void* native, const RectF& band) override;
+    void set_resize_border(void* native, int pixels) override;
+    int  window_action(void* native, WindowAction action) override;
+    bool is_maximized(void* native) override;
 
     int  run() override;
     void quit() override;
@@ -666,12 +681,25 @@ public:
 private:
     bool realize(X11Window& w, std::string& err);
     void dispatch(XEvent& ev);
+    /// 有没有窗口管理器？有就用 _NET_WM_MOVERESIZE 交给它，没有就自己 XMoveWindow
+    bool has_window_manager() const;
+    /// 给根窗口发一条 _NET_WM_STATE / _NET_WM_MOVERESIZE 请求（WM 负责执行）
+    void send_wm_message(X11Window& w, Atom message_type, long a0, long a1) const;
+    /// 窗口是否置顶（_NET_WM_STATE_ABOVE）
+    bool is_topmost_impl(X11Window* w) const;
 
     Display* display_ = nullptr;
     int      screen_ = 0;
     Atom     wm_delete_ = 0;
     Atom     utf8_string_ = 0;
     Atom     net_wm_name_ = 0;
+    Atom     net_wm_state_ = 0;
+    Atom     net_wm_state_above_ = 0;
+    Atom     net_wm_state_max_h_ = 0;
+    Atom     net_wm_state_max_v_ = 0;
+    Atom     net_wm_moveresize_ = 0;
+    Atom     motif_wm_hints_ = 0;
+    Atom     supporting_wm_check_ = 0;
     ::Cursor cursors_[3]{};          ///< Arrow / Hand / Text
     std::vector<std::unique_ptr<X11Window>> windows_;
     bool     quit_ = false;
@@ -685,6 +713,14 @@ bool X11Platform::init(std::string& err) {
         wm_delete_ = XInternAtom(display_, "WM_DELETE_WINDOW", False);
         utf8_string_ = XInternAtom(display_, "UTF8_STRING", False);
         net_wm_name_ = XInternAtom(display_, "_NET_WM_NAME", False);
+        // 无边框窗口这一套：装饰由窗口管理器去掉，拖动/最大化/置顶都靠 EWMH 消息请它代劳
+        net_wm_state_ = XInternAtom(display_, "_NET_WM_STATE", False);
+        net_wm_state_above_ = XInternAtom(display_, "_NET_WM_STATE_ABOVE", False);
+        net_wm_state_max_h_ = XInternAtom(display_, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+        net_wm_state_max_v_ = XInternAtom(display_, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+        net_wm_moveresize_ = XInternAtom(display_, "_NET_WM_MOVERESIZE", False);
+        motif_wm_hints_ = XInternAtom(display_, "_MOTIF_WM_HINTS", False);
+        supporting_wm_check_ = XInternAtom(display_, "_NET_SUPPORTING_WM_CHECK", False);
         // 光标表：与 alg::Cursor 的顺序一致（Arrow / Hand / Text）
         cursors_[0] = XCreateFontCursor(display_, XC_left_ptr);
         cursors_[1] = XCreateFontCursor(display_, XC_hand2);
@@ -704,16 +740,60 @@ void X11Platform::shutdown() {
 }
 
 void* X11Platform::create_window(const std::string& title_utf8, int w, int h,
-                                 WindowCallbacks& cb, std::string& err) {
+                                 const WindowStyle& style, WindowCallbacks& cb, std::string& err) {
     (void)title_utf8;
     (void)err;
     auto win = std::make_unique<X11Window>();
     win->cb = &cb;
     win->width = w > 0 ? w : 800;
     win->height = h > 0 ? h : 600;
+    win->frameless = style.frameless;
     X11Window* raw = win.get();
     windows_.push_back(std::move(win));
     return raw;
+}
+
+/// 有没有窗口管理器：EWMH 规定 WM 会在根窗口上设 _NET_SUPPORTING_WM_CHECK。
+/// 没有 WM（Xvfb 默认就是这样）时，拖动只能自己 XMoveWindow —— 这一条让无头验证也能测拖动。
+bool X11Platform::has_window_manager() const {
+    if (display_ == nullptr) return false;
+    return XGetSelectionOwner(display_, supporting_wm_check_) != None;
+}
+
+/// 给根窗口发一条 EWMH 请求（客户消息），由窗口管理器执行
+void X11Platform::send_wm_message(X11Window& w, Atom message_type, long a0, long a1) const {
+    if (display_ == nullptr || w.id == 0) return;
+    XEvent ev{};
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = w.id;
+    ev.xclient.message_type = message_type;
+    ev.xclient.format = 32;
+    ev.xclient.data.l[0] = a0;                                    // 动作 / 方向
+    ev.xclient.data.l[1] = a1;                                    // 属性 / 保留
+    ev.xclient.data.l[2] = 0;
+    ev.xclient.data.l[3] = 1;                                     // source indication: 普通应用
+    XSendEvent(display_, DefaultRootWindow(display_), False,
+               SubstructureNotifyMask | SubstructureRedirectMask, &ev);
+    XFlush(display_);
+}
+
+/// 无边框：告诉窗口管理器"不要装饰"。Win32 那边靠 WM_NCCALCSIZE 自己撑满客户区，
+/// X11 这边是两件事：去掉装饰（`_MOTIF_WM_HINTS` 的 decorations=0）+ 窗口边框宽度归零。
+void apply_frameless_hints(Display* display, ::Window id, Atom motif_hints) {
+    if (display == nullptr || id == 0) return;
+    struct MotifHints {
+        unsigned long flags;
+        unsigned long functions;
+        unsigned long decorations;
+        long          input_mode;
+        unsigned long status;
+    } hints{};
+    hints.flags = 2;          // MWM_HINTS_DECORATIONS
+    hints.decorations = 0;    // 无装饰
+    XChangeProperty(display, id, motif_hints, motif_hints, 32, PropModeReplace,
+                    reinterpret_cast<const unsigned char*>(&hints), 5);
+    XSetWindowBorderWidth(display, id, 0);
+    XFlush(display);
 }
 
 bool X11Platform::realize(X11Window& w, std::string& err) {
@@ -736,8 +816,95 @@ bool X11Platform::realize(X11Window& w, std::string& err) {
                  KeyPressMask | KeyReleaseMask);
     XSetWMProtocols(display_, w.id, &wm_delete_, 1);
     if (cursors_[0] != 0) XDefineCursor(display_, w.id, cursors_[0]);
+    if (w.frameless) apply_frameless_hints(display_, w.id, motif_wm_hints_);
     w.realized = true;
     return true;
+}
+
+void X11Platform::set_drag_band(void* native, const RectF& band) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr) return;
+    if (empty(band)) {
+        w->has_drag_band = false;
+        return;
+    }
+    w->has_drag_band = true;
+    w->drag_band = band;
+}
+
+void X11Platform::set_resize_border(void* native, int pixels) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr) return;
+    w->resize_border = pixels > 0 ? pixels : 0;
+}
+
+/// 窗口动作：有窗口管理器就请它代劳（EWMH），没有就只做"自己能做的"。
+/// Xvfb 里没有 WM，所以最小化/最大化/置顶都是空操作 —— 这是**环境限制**，不是没实现。
+int X11Platform::window_action(void* native, WindowAction action) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr || display_ == nullptr || !w->realized) return 0;
+    const bool wm = has_window_manager();
+    switch (action) {
+        case WindowAction::Minimize:
+            if (wm) XIconifyWindow(display_, w->id, screen_);
+            return 0;
+        case WindowAction::ToggleMaximize:
+            if (wm) {
+                // _NET_WM_STATE 的 data[0] = 0 移除 / 1 添加 / 2 切换；data[1]/[2] 是两个属性
+                send_wm_message(*w, net_wm_state_, 2, static_cast<long>(net_wm_state_max_h_));
+                send_wm_message(*w, net_wm_state_, 2, static_cast<long>(net_wm_state_max_v_));
+            }
+            return is_maximized(native) ? 1 : 0;
+        case WindowAction::RequestClose:
+            // 给自己发 WM_DELETE_WINDOW：走的是与"用户点关闭按钮"完全相同的路径
+            send_wm_message(*w, wm_delete_, static_cast<long>(CurrentTime), 0);
+            return 0;
+        case WindowAction::ToggleTopmost: {
+            const bool on = is_topmost_impl(w);
+            if (wm) {
+                send_wm_message(*w, net_wm_state_, on ? 0 : 1,
+                                static_cast<long>(net_wm_state_above_));
+            }
+            return on ? 0 : 1;
+        }
+    }
+    return 0;
+}
+
+bool X11Platform::is_maximized(void* native) {
+    auto* w = static_cast<X11Window*>(native);
+    if (w == nullptr || display_ == nullptr || !w->realized) return false;
+    Atom type = 0;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    Atom* states = nullptr;
+    bool maximized = false;
+    if (XGetWindowProperty(display_, w->id, net_wm_state_, 0, 16, False, XA_ATOM, &type, &format,
+                           &count, &after, reinterpret_cast<unsigned char**>(&states)) == Success) {
+        for (unsigned long i = 0; i < count; ++i) {
+            if (states[i] == net_wm_state_max_v_) maximized = true;
+        }
+        if (states != nullptr) XFree(states);
+    }
+    return maximized;
+}
+
+/// 窗口当前是否置顶（_NET_WM_STATE_ABOVE）—— 也用来把 ToggleTopmost 的返回值算对
+bool X11Platform::is_topmost_impl(X11Window* w) const {
+    if (w == nullptr || display_ == nullptr || !w->realized) return false;
+    Atom type = 0;
+    int format = 0;
+    unsigned long count = 0, after = 0;
+    Atom* states = nullptr;
+    bool above = false;
+    if (XGetWindowProperty(display_, w->id, net_wm_state_, 0, 16, False, XA_ATOM, &type, &format,
+                           &count, &after, reinterpret_cast<unsigned char**>(&states)) == Success) {
+        for (unsigned long i = 0; i < count; ++i) {
+            if (states[i] == net_wm_state_above_) above = true;
+        }
+        if (states != nullptr) XFree(states);
+    }
+    return above;
 }
 
 void X11Platform::destroy_window(void* native) {
@@ -848,6 +1015,14 @@ void X11Platform::dispatch(XEvent& ev) {
                 out.height = w.height;
                 break;
             case MotionNotify:
+                if (w.dragging) {
+                    // 手动拖动（没有窗口管理器时）：窗口位置 = 起点 + 指针位移
+                    const int nx = w.drag_win_x + (ev.xmotion.x_root - w.drag_start_x);
+                    const int ny = w.drag_win_y + (ev.xmotion.y_root - w.drag_start_y);
+                    XMoveWindow(display_, w.id, nx, ny);
+                    XFlush(display_);
+                    return;
+                }
                 out.kind = EventKind::PointerMove;
                 out.x = static_cast<float>(ev.xmotion.x);
                 out.y = static_cast<float>(ev.xmotion.y);
@@ -862,12 +1037,40 @@ void X11Platform::dispatch(XEvent& ev) {
                 break;
             case ButtonPress:
                 if (ev.xbutton.button != Button1) return;
+                // 无边框窗口的拖拽带：有 WM 就发 _NET_WM_MOVERESIZE 请它拖（平稳、带吸附），
+                // 没有 WM（Xvfb）就自己记下起点，靠 MotionNotify 手动 XMoveWindow。
+                if (w.frameless && w.has_drag_band && !w.dragging &&
+                    ev.xbutton.x >= static_cast<int>(w.drag_band.x) &&
+                    ev.xbutton.x < static_cast<int>(w.drag_band.x + w.drag_band.w) &&
+                    ev.xbutton.y >= static_cast<int>(w.drag_band.y) &&
+                    ev.xbutton.y < static_cast<int>(w.drag_band.y + w.drag_band.h)) {
+                    if (has_window_manager()) {
+                        send_wm_message(w, net_wm_moveresize_, 8 /* _NET_WM_MOVERESIZE_MOVE */,
+                                        static_cast<long>(ev.xbutton.x_root) |
+                                            (static_cast<long>(ev.xbutton.y_root) << 16));
+                    } else {
+                        w.dragging = true;
+                        w.drag_start_x = ev.xbutton.x_root;
+                        w.drag_start_y = ev.xbutton.y_root;
+                        ::Window child = None;
+                        int wx = 0, wy = 0;
+                        XTranslateCoordinates(display_, w.id, DefaultRootWindow(display_),
+                                              0, 0, &wx, &wy, &child);
+                        w.drag_win_x = wx;
+                        w.drag_win_y = wy;
+                    }
+                    return;                    // 拖动不传给 core（否则会点到底下的按钮）
+                }
                 out.kind = EventKind::PointerDown;
                 out.x = static_cast<float>(ev.xbutton.x);
                 out.y = static_cast<float>(ev.xbutton.y);
                 break;
             case ButtonRelease:
                 if (ev.xbutton.button != Button1) return;
+                if (w.dragging) {
+                    w.dragging = false;
+                    return;
+                }
                 out.kind = EventKind::PointerUp;
                 out.x = static_cast<float>(ev.xbutton.x);
                 out.y = static_cast<float>(ev.xbutton.y);

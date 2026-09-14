@@ -39,6 +39,54 @@ struct FrameState {
 
 std::unordered_map<HWND, FrameState> g_frames;
 
+/// 无边框窗口（自绘标题栏）的额外状态。
+/// 拖拽带与缩放边宽度由 core 给（**客户区**坐标），这里只负责把它们翻译成 WM_NCHITTEST 的返回值。
+struct ChromeState {
+    bool frameless = false;
+    bool has_band = false;
+    RECT drag_band{0, 0, 0, 0};
+    int  resize_border = 8;
+};
+
+std::unordered_map<HWND, ChromeState> g_chrome;
+
+/// Win11 的 DWM 圆角偏好。为什么要走系统而不是自己画圆角：
+/// 自绘圆角意味着画布要带 alpha（premultiplied），而 **ClearType 需要不透明渲染目标** ——
+/// 于是中文小字只能用灰度抗锯齿、明显发虚（ExDUIR 那个 dashboard 就是这条路，
+/// README 里专门记了"换字体 + 最小字号提到 12"来硬扛）。
+/// 交给 DWM 的话，画布保持不透明：圆角、投影、清晰文字三者都能要。
+/// Win10 上没有这个属性，调用失败即忽略（窗口就是直角，其余照常）。
+void enable_dwm_round_corners(HWND hwnd, bool enable) {
+    const HMODULE dwm = ::LoadLibraryW(L"dwmapi.dll");
+    if (dwm == nullptr) return;
+    using SetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    const auto set_attr = reinterpret_cast<SetAttrFn>(::GetProcAddress(dwm, "DwmSetWindowAttribute"));
+    if (set_attr != nullptr) {
+        const DWORD kCornerPreference = 33;                       // DWMWA_WINDOW_CORNER_PREFERENCE
+        const DWORD value = enable ? 2u : 1u;                     // DWMWCP_ROUND / DWMWCP_DONOTROUND
+        set_attr(hwnd, kCornerPreference, &value, sizeof(value));
+    }
+    ::FreeLibrary(dwm);
+}
+
+/// 最大化区域要按**工作区**算：无边框窗口带 WS_THICKFRAME 时，系统默认会让它盖住任务栏
+/// （经典坑：最大化后底下一半被任务栏压住、或者内容溢出屏幕几个像素）。
+void adjust_maximized_rect(HWND hwnd, MINMAXINFO* info) {
+    const HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!::GetMonitorInfoW(monitor, &mi)) return;
+    const RECT work = mi.rcWork;
+    const RECT full = mi.rcMonitor;
+    info->ptMaxPosition.x = work.left - full.left;
+    info->ptMaxPosition.y = work.top - full.top;
+    info->ptMaxSize.x = work.right - work.left;
+    info->ptMaxSize.y = work.bottom - work.top;
+    // 也限制最大跟踪尺寸，免得"拖到屏幕上方自动最大化"时算错
+    info->ptMaxTrackSize.x = info->ptMaxSize.x;
+    info->ptMaxTrackSize.y = info->ptMaxSize.y;
+}
+
 /// 归一化按键：VK_* → alg::Key（core 只认归一化后的键）
 Key map_vk(WPARAM vk) {
     switch (vk) {
@@ -146,9 +194,77 @@ void post(WindowCallbacks* cb, const Event& ev) {
 LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                     UINT_PTR subclass_id, DWORD_PTR ref_data) {
     auto* cb = reinterpret_cast<WindowCallbacks*>(ref_data);
+    const auto chrome_it = g_chrome.find(hwnd);
+    const bool frameless = chrome_it != g_chrome.end() && chrome_it->second.frameless;
     if (cb != nullptr) {
         Event ev;
         switch (msg) {
+            // ---- 无边框窗口（自绘标题栏）的四条消息 ----
+            // 配方就是一句：**客户区撑满整个窗口**（WM_NCCALCSIZE 返回 0），
+            // 圆角/投影交给 DWM，拖拽与缩放在 WM_NCHITTEST 里按 core 给的带子回答。
+            case WM_NCCALCSIZE:
+                if (frameless && wparam == TRUE) {
+                    // 客户区撑满整窗；但**最大化**时不能用"窗口矩形"当客户区：
+                    // WS_THICKFRAME 的窗口在最大化时会比工作区大一圈（四周各多一个边框厚度），
+                    // 直接用就会顶到屏幕外面去。所以最大化时干脆把客户区**设成显示器工作区** ——
+                    // 这比"减掉边框厚度"稳（不用猜 SM_CXSIZEFRAME/CXPADDEDBORDER 的组合，
+                    // 那笔减法在 125% DPI 下还会跟任务栏位置打架）。
+                    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+                    if (::IsZoomed(hwnd)) {
+                        MONITORINFO mi{};
+                        mi.cbSize = sizeof(mi);
+                        if (::GetMonitorInfoW(::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                                              &mi)) {
+                            params->rgrc[0] = mi.rcWork;
+                        }
+                    }
+                    return 0;
+                }
+                break;
+            case WM_NCHITTEST: {
+                if (!frameless || chrome_it == g_chrome.end()) break;
+                const ChromeState& chrome = chrome_it->second;
+                RECT window_rect{};
+                ::GetWindowRect(hwnd, &window_rect);
+                const int w = window_rect.right - window_rect.left;
+                const int h = window_rect.bottom - window_rect.top;
+                const int x = GET_X_LPARAM(lparam) - window_rect.left;
+                const int y = GET_Y_LPARAM(lparam) - window_rect.top;
+
+                // 1) 边缘缩放带（最大化时不给：贴着屏幕边缘拖会误触）
+                const int border = chrome.resize_border;
+                if (border > 0 && !::IsZoomed(hwnd)) {
+                    const bool left = x < border, right = x >= w - border;
+                    const bool top = y < border, bottom = y >= h - border;
+                    if (top && left) return HTTOPLEFT;
+                    if (top && right) return HTTOPRIGHT;
+                    if (bottom && left) return HTBOTTOMLEFT;
+                    if (bottom && right) return HTBOTTOMRIGHT;
+                    if (left) return HTLEFT;
+                    if (right) return HTRIGHT;
+                    if (top) return HTTOP;
+                    if (bottom) return HTBOTTOM;
+                }
+                // 2) 拖拽带：按住这里 = 拖窗口（对应系统标题栏的行为：双击最大化也照搬）
+                if (chrome.has_band) {
+                    POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+                    ::ScreenToClient(hwnd, &pt);
+                    if (pt.x >= chrome.drag_band.left && pt.x < chrome.drag_band.right &&
+                        pt.y >= chrome.drag_band.top && pt.y < chrome.drag_band.bottom) {
+                        return HTCAPTION;
+                    }
+                }
+                break;                       // 其余交给 DefSubclassProc → HTCLIENT
+            }
+            case WM_NCACTIVATE:
+                if (frameless) return TRUE;  // 不要系统去画非客户区（激活时闪一下标题栏）
+                break;
+            case WM_NCPAINT:
+                if (frameless) return 0;
+                break;
+            case WM_GETMINMAXINFO:
+                if (frameless) adjust_maximized_rect(hwnd, reinterpret_cast<MINMAXINFO*>(lparam));
+                break;
             case WM_ERASEBKGND:
                 return 1;                                  // 全自绘，禁止系统擦背景（防闪烁）
             case WM_PAINT: {
@@ -271,6 +387,7 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             case WM_DESTROY:
                 g_frames.erase(hwnd);
+                g_chrome.erase(hwnd);
                 ev.kind = EventKind::Close;
                 post(cb, ev);
                 ::PostQuitMessage(0);
@@ -291,7 +408,7 @@ public:
     void shutdown() override;
 
     void* create_window(const std::string& title_utf8, int w, int h,
-                        WindowCallbacks& cb, std::string& err) override;
+                        const WindowStyle& style, WindowCallbacks& cb, std::string& err) override;
     void destroy_window(void* native) override;
     void show_window(void* native) override;
     void invalidate(void* native) override;
@@ -300,6 +417,10 @@ public:
     SizeF client_size(void* native) override;
     void request_frame(void* native, float delay_ms) override;
     void cancel_frame(void* native) override;
+    void set_drag_band(void* native, const RectF& band) override;
+    void set_resize_border(void* native, int pixels) override;
+    int  window_action(void* native, WindowAction action) override;
+    bool is_maximized(void* native) override;
 
     int  run() override;
     void quit() override;
@@ -356,14 +477,26 @@ void Win32Platform::shutdown() {
 }
 
 void* Win32Platform::create_window(const std::string& title_utf8, int w, int h,
-                                   WindowCallbacks& cb, std::string& err) {
+                                   const WindowStyle& style, WindowCallbacks& cb, std::string& err) {
     const std::wstring title = widen_utf8(title_utf8);
 
-    const DWORD style = WS_OVERLAPPEDWINDOW;
-    RECT rc{0, 0, w > 0 ? w : 800, h > 0 ? h : 600};
-    ::AdjustWindowRectEx(&rc, style, FALSE, 0);         // 让"客户区"等于请求尺寸
+    // 无边框自绘标题栏的标准配方：
+    //   WS_POPUP      —— 不要系统标题栏
+    //   WS_THICKFRAME —— 保留系统的**缩放边**与投影（客户区靠 WM_NCCALCSIZE 撑满整窗）
+    //   MIN/MAXBOX    —— 让 ShowWindow(SW_MAXIMIZE)、双击标题栏等行为照常
+    DWORD style_bits = WS_OVERLAPPEDWINDOW;
+    if (style.frameless) {
+        style_bits = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    }
+    if (!style.resizable) style_bits &= ~(WS_THICKFRAME | WS_MAXIMIZEBOX);
+    if (!style.frameless && !style.resizable) style_bits &= ~WS_SIZEBOX;
 
-    HWND hwnd = ::CreateWindowExW(0, kWindowClassName, title.c_str(), style,
+    RECT rc{0, 0, w > 0 ? w : 800, h > 0 ? h : 600};
+    if (!style.frameless) {
+        ::AdjustWindowRectEx(&rc, style_bits, FALSE, 0);   // 让"客户区"等于请求尺寸
+    }
+
+    HWND hwnd = ::CreateWindowExW(0, kWindowClassName, title.c_str(), style_bits,
                                   CW_USEDEFAULT, CW_USEDEFAULT,
                                   rc.right - rc.left, rc.bottom - rc.top,
                                   nullptr, nullptr, instance_, nullptr);
@@ -378,6 +511,20 @@ void* Win32Platform::create_window(const std::string& title_utf8, int w, int h,
         return nullptr;
     }
     g_frames[hwnd] = FrameState{};
+    ChromeState chrome{};
+    chrome.frameless = style.frameless;
+    g_chrome[hwnd] = chrome;
+    if (style.frameless) {
+        enable_dwm_round_corners(hwnd, true);
+        // 关键一步：**子类化是在 CreateWindowExW 之后才挂上的**，所以窗口创建期间那次
+        // WM_NCCALCSIZE 走的是系统默认算法 —— 客户区已经被系统边框吃掉一圈。
+        // SWP_FRAMECHANGED 强制重新算一次客户区，让"撑满整窗"立刻生效，
+        // 否则 core 在创建后马上取到的客户区尺寸就是错的（自检抓到：946x606 而不是 960x620）。
+        // 注意：这里会**同步**发一次 WM_SIZE，而此刻 core 还没拿到原生句柄 ——
+        // core 的 ensure_surface 因此加了"没有 native 就不建表面"的守卫（见 window.cpp）。
+        ::SetWindowPos(hwnd, nullptr, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     return hwnd;
 }
 
@@ -385,7 +532,55 @@ void Win32Platform::destroy_window(void* native) {
     if (native == nullptr) return;
     HWND hwnd = static_cast<HWND>(native);
     g_frames.erase(hwnd);
+    g_chrome.erase(hwnd);
     ::DestroyWindow(hwnd);
+}
+
+void Win32Platform::set_drag_band(void* native, const RectF& band) {
+    if (native == nullptr) return;
+    HWND hwnd = static_cast<HWND>(native);
+    ChromeState& chrome = g_chrome[hwnd];
+    if (empty(band)) {
+        chrome.has_band = false;
+        return;
+    }
+    chrome.has_band = true;
+    chrome.drag_band = RECT{static_cast<LONG>(band.x), static_cast<LONG>(band.y),
+                            static_cast<LONG>(band.x + band.w), static_cast<LONG>(band.y + band.h)};
+}
+
+void Win32Platform::set_resize_border(void* native, int pixels) {
+    if (native == nullptr) return;
+    g_chrome[static_cast<HWND>(native)].resize_border = pixels > 0 ? pixels : 0;
+}
+
+int Win32Platform::window_action(void* native, WindowAction action) {
+    if (native == nullptr) return 0;
+    HWND hwnd = static_cast<HWND>(native);
+    switch (action) {
+        case WindowAction::Minimize:
+            ::ShowWindow(hwnd, SW_MINIMIZE);
+            return 0;
+        case WindowAction::ToggleMaximize:
+            ::ShowWindow(hwnd, ::IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            return ::IsZoomed(hwnd) ? 1 : 0;
+        case WindowAction::RequestClose:
+            // 走消息队列：Close 事件照常发给 core，由它决定什么时候真的销毁
+            ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        case WindowAction::ToggleTopmost: {
+            const bool topmost = (::GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            ::SetWindowPos(hwnd, topmost ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return topmost ? 0 : 1;
+        }
+    }
+    return 0;
+}
+
+bool Win32Platform::is_maximized(void* native) {
+    if (native == nullptr) return false;
+    return ::IsZoomed(static_cast<HWND>(native)) != 0;
 }
 
 void Win32Platform::show_window(void* native) {
