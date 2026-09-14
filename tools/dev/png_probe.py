@@ -118,12 +118,24 @@ def parse_hex(text):
 
 
 def main(argv):
-    args = [a for a in argv if not a.startswith("--")]
+    # `--tolerance N` 的**值也要跳过**：以前只过滤了以 -- 开头的参数，于是 N 会被当成
+    # 一个坐标规格去解析（"4 坐标解析失败"），断言明明都对却多出一条失败。
+    args = []
     tolerance = DEFAULT_TOLERANCE
+    skip_next = False
     for i, a in enumerate(argv):
-        if a == "--tolerance" and i + 1 < len(argv):
-            tolerance = int(argv[i + 1])
-    if len(args) < 3:
+        if skip_next:
+            skip_next = False
+            continue
+        if a == "--tolerance":
+            if i + 1 < len(argv):
+                tolerance = int(argv[i + 1])
+                skip_next = True
+            continue
+        if a.startswith("--"):
+            continue
+        args.append(a)
+    if len(args) < 2:
         print(__doc__)
         return 2
 

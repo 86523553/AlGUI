@@ -106,9 +106,11 @@ void Widget::paint_tree(Canvas& c, const RectF* clip) {
 /// 滚轮投递：先给指针下那个控件；返回 0（没认领）就**沿父链上浮**。
 /// 为什么要有上浮：卡片里放一个可滚动列表时，指针在列表的空白处滚，列表没内容可滚
 /// 就应该让外层接管 —— 否则用户会觉得"滚不动"。
+/// 用 hit_test（**只认参与命中的控件**）而不是 hit_test_any：透明的装饰面板/提示挂载区
+/// 盖在上面时不该把滚轮吃掉（它自己不会滚，而它的父链里也没有底下的表格）。
 bool Widget::deliver_wheel(float x, float y, float notches) {
     if (!visible_ || !enabled_) return false;
-    Widget* target = hit_test_any(x, y);
+    Widget* target = hit_test(x, y);
     for (Widget* w = target; w != nullptr; w = w->parent_) {
         WidgetEventInfo info;
         info.kind = WidgetEventKind::Wheel;

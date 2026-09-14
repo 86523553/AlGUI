@@ -75,6 +75,26 @@ python3 "${SRC_DIR}/tools/dev/png_probe.py" algui_selftest.png \
   "滑块已走过:450,682=3E82D6" \
   "进度条填充:700,682=3E82D6"
 
+echo "=== dashboard 的像素断言（网格卡片 / 表格斑马纹 / 选中行 / 两套主题） ==="
+# 采样点都避开文字：网格主卡右上角内侧、表格第 2 列末尾的留白、内容区左侧留白。
+# 浅色与深色各一份 PNG（自检在切主题时各渲染一张）—— "主题能用"这件事要有像素证据。
+# 路径写 $BUILD_DIR：dashboard 自检是在 cd 回源码根目录**之前**跑的，PNG 落在构建目录里。
+python3 "${SRC_DIR}/tools/dev/png_probe.py" "${BUILD_DIR}/algui_dashboard.png" --tolerance 4 \
+  "画布:228,300=F4F5F7" \
+  "主卡:533,80=FFFFFF" \
+  "表格表头:456,271=F8F9FB" \
+  "表格第1行:456,301=FFFFFF" \
+  "表格第2行:456,335=FAFAFC" \
+  "表格选中行:456,403=EEEEFC" \
+  "侧栏:110,300=FFFFFF"
+python3 "${SRC_DIR}/tools/dev/png_probe.py" "${BUILD_DIR}/algui_dashboard_dark.png" --tolerance 4 \
+  "深色画布:228,300=181A20" \
+  "深色主卡:533,80=272B34" \
+  "深色表头:456,271=23262F" \
+  "深色第1行:456,301=272B34" \
+  "深色第2行:456,335=2C303A" \
+  "深色侧栏:110,300=1F222A"
+
 echo "=== Xvfb 下的真实 X11 窗口路径 ==="
 if command -v Xvfb >/dev/null 2>&1 && command -v xwd >/dev/null 2>&1; then
   pkill -x Xvfb 2>/dev/null || true

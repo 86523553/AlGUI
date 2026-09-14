@@ -73,7 +73,9 @@ int32_t run_checks() {
     spy_class.struct_size = sizeof(spy_class);
     spy_class.class_name_utf8 = "layout.wheel_spy";
     spy_class.user_data_size = sizeof(WheelSpy);
-    spy_class.flags = 0;
+    // 参与命中：滚轮只投给**参与命中**的控件（透明的装饰面板不该把滚轮吃掉），
+    // 所以这个"计数小控件"必须声明 interactive，否则它永远收不到滚轮
+    spy_class.flags = ALG_WCF_INTERACTIVE;
     spy_class.proc = &wheel_spy_proc;
     alg_widget_class_register(engine, &spy_class);
     algui_extras_register(engine);
