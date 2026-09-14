@@ -26,5 +26,10 @@ inline constexpr std::string_view kGradientAxis  = "gradient-axis";
 inline constexpr std::string_view kPressOffsetX  = "press-offset-x";
 inline constexpr std::string_view kPressOffsetY  = "press-offset-y";
 inline constexpr std::string_view kFontSize      = "font-size";
+// ---- 排版分级（v0.9 ②）：这四个属性让"大数字 / 等宽路径 / 图标字体"能被样式表表达 ----
+inline constexpr std::string_view kFontFamily    = "font-family";
+inline constexpr std::string_view kFontWeight    = "font-weight";
+inline constexpr std::string_view kFontItalic    = "font-italic";
+inline constexpr std::string_view kTextEllipsis  = "text-ellipsis";
 
 } // namespace alg::style_names

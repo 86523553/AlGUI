@@ -12,6 +12,7 @@
 
 #include "core/event.h"
 #include "core/handles.h"
+#include "core/style_names.h"
 #include "core/style_values.h"
 #include "core/text.h"
 #include "core/types.h"
@@ -100,6 +101,10 @@ public:
     Engine& engine() const noexcept { return engine_; }
 
     // ---- 绘制与命中 ----
+    /// 把**样式属性里的排版**（font-size / font-family / font-weight / font-italic /
+    /// text-ellipsis）落进 `style_`：绘制与测量前各调一次，于是 CSS 能改排版、
+    /// 而内核只认一个 TextStyle（后端也只需要一套缓存键）。
+    void sync_typography();
     /// clip 非空时做脏矩形剔除：与 clip 不相交的子树直接跳过
     void paint_tree(Canvas& c, const RectF* clip = nullptr);
     virtual void paint(Canvas& c) { (void)c; }

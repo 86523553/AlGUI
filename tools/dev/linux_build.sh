@@ -30,6 +30,9 @@ echo "=== 编辑框 + 字符输入通路断言（字符簇光标 / 控制键 / �
 echo "=== 第二批扩展控件断言（复选 / 开关 / 进度条 / 滑块 / 分组框 + 指针捕获） ==="
 "$BUILD_DIR/algui_controls_test"
 
+echo "=== 排版分级断言（字族/字重/字号/省略号；判据是测量宽度） ==="
+"$BUILD_DIR/algui_typography_test"
+
 echo "=== dashboard 示例自检（无边框窗体 + 自绘标题栏，离屏渲染） ==="
 "$BUILD_DIR/algui_dashboard" --selftest
 

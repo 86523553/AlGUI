@@ -60,6 +60,9 @@ struct TextStyle {
     int         weight = 400;    // 400 normal / 600 semibold / 700 bold
     bool        italic = false;
     bool        wrap   = false;
+    /// 单行且超出可用宽度时裁成"…"（DWrite 的 trimming / Pango 的 ellipsize）。
+    /// 观感上很重要：不裁的话长文案会硬切一个半个字，看起来像画错了。
+    bool        ellipsis = false;
 };
 
 } // namespace alg

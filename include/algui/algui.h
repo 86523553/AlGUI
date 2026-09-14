@@ -179,6 +179,21 @@ ALG_API void ALG_CALL alg_widget_set_enabled(alg_widget* widget, int enabled);
 ALG_API void ALG_CALL alg_widget_set_bg_color(alg_widget* widget, alg_color color);
 ALG_API void ALG_CALL alg_widget_set_text_color(alg_widget* widget, alg_color color);
 ALG_API void ALG_CALL alg_widget_set_font_size(alg_widget* widget, float size);
+/* 排版分级：字体族 / 字重 / 斜体。**这四个都是命名样式属性**（font-size / font-family /
+   font-weight / font-italic），所以样式表里写它们和调这几个 setter 是同一件事。
+   图标字体就是这么用的：把字体族设成 "Segoe Fluent Icons"、文本写码位（如 "\xE921"）
+   就得到一个矢量图标 —— 不用素材、任意 DPI 清晰、颜色跟着文字色走。
+   注意：排版**不随状态变化**（不参与 :hover 那种状态槽），实现上按"任意状态"读。 */
+#define ALG_STYLE_FONT_FAMILY   "font-family"     /* 串：字体族（UTF-8） */
+#define ALG_STYLE_FONT_WEIGHT   "font-weight"     /* 数：400 常规 / 600 半粗 / 700 粗 */
+#define ALG_STYLE_FONT_ITALIC   "font-italic"     /* 数：非 0 = 斜体 */
+/* 单行裁成"…"：不裁的话长文案会硬切半个字，看起来像画错了（那个 dashboard 用 DT_END_ELLIPSIS） */
+#define ALG_STYLE_TEXT_ELLIPSIS "text-ellipsis"   /* 数：非 0 = 超出可用宽度就省略号 */
+
+ALG_API void ALG_CALL alg_widget_set_font_family(alg_widget* widget, const char* family_utf8);
+ALG_API void ALG_CALL alg_widget_set_font_weight(alg_widget* widget, int32_t weight);
+ALG_API void ALG_CALL alg_widget_set_font_italic(alg_widget* widget, int italic);
+ALG_API void ALG_CALL alg_widget_set_text_ellipsis(alg_widget* widget, int ellipsis);
 ALG_API void ALG_CALL alg_widget_set_text_wrap(alg_widget* widget, int wrap);
 ALG_API void ALG_CALL alg_widget_set_text_align(alg_widget* widget, alg_halign h, alg_valign v);
 ALG_API int  ALG_CALL alg_widget_kind_of(const alg_widget* widget);   /* alg_widget_kind，非法句柄返回 -1 */

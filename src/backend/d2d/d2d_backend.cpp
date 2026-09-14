@@ -412,6 +412,7 @@ IDWriteTextFormat* D2DBackend::text_format(const TextStyle& style) {
     key = hash_mix(key, static_cast<uint64_t>(style.weight));
     key = hash_mix(key, style.italic ? 1u : 0u);
     key = hash_mix(key, style.wrap ? 1u : 0u);
+    key = hash_mix(key, style.ellipsis ? 1u : 0u);
 
     if (const auto it = formats_.find(key); it != formats_.end()) return it->second.Get();
 
@@ -447,6 +448,7 @@ IDWriteTextLayout* D2DBackend::text_layout(const TextRun& run, float max_width) 
     key = hash_mix(key, static_cast<uint64_t>(run.style->size * 4.0f));
     key = hash_mix(key, static_cast<uint64_t>(run.style->weight));
     key = hash_mix(key, hash_bytes(run.style->font_family_utf8));
+    key = hash_mix(key, run.style->ellipsis ? 1u : 0u);
 
     if (const auto it = layouts_.find(key); it != layouts_.end()) return it->second.Get();
 
@@ -457,6 +459,13 @@ IDWriteTextLayout* D2DBackend::text_layout(const TextRun& run, float max_width) 
                                           static_cast<UINT32>(text.utf16_len()), format,
                                           width, 1.0e6f, &layout);
     if (FAILED(hr)) return nullptr;
+
+    // 单行裁成"…"：trimming 是**layout** 上的属性（不是 format），所以只能在这里设。
+    // 不传 trimming sign 时 DWrite 用默认的省略号 —— 正好是我们要的观感。
+    if (run.style->ellipsis) {
+        const DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+        layout->SetTrimming(&trimming, nullptr);
+    }
 
     return layouts_.emplace(key, std::move(layout)).first->second.Get();
 }

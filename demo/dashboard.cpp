@@ -41,6 +41,38 @@ constexpr alg_color kTextDim  {138, 147, 163, 255};   // 次要文字 #8A93A3
 /// 而我们的窗口是 flip-model 表面（GDI 读不到内容），只能这样自己找自己
 constexpr alg_color kMarker   {0, 255, 127, 255};
 
+// ---- 排版分级（v0.9 ②）----------------------------------------------------
+// 那个 V55 控制台的观感差异**主要来自排版**：正文雅黑、大数字 Bahnschrift、
+// 路径等宽、图标用 Segoe Fluent Icons 的码位。字体名由 CMake 按平台注入
+// （Linux 上没有前两套，退回系统字体 + 文本符号）。
+// 正文 / 大数字 / 等宽的字体名由 CMake 按平台注入（见 CMakeLists 里 algui_dashboard 那段）。
+// Linux 上没有 Segoe Fluent Icons 与 Bahnschrift，那边退回系统字体 + 文本符号。
+#ifndef ALGUI_DASH_BODY_FONT_UTF8
+#  define ALGUI_DASH_BODY_FONT_UTF8 "Microsoft YaHei UI"
+#endif
+#ifndef ALGUI_DASH_DISPLAY_FONT_UTF8
+#  define ALGUI_DASH_DISPLAY_FONT_UTF8 "DejaVu Sans"
+#endif
+#ifndef ALGUI_DASH_MONO_FONT_UTF8
+#  define ALGUI_DASH_MONO_FONT_UTF8 "DejaVu Sans Mono"
+#endif
+
+/// 窗口按钮的字形：有图标字体就用**码位**（矢量、任意 DPI 清晰、颜色跟着文字走），
+/// 没有就用文本符号 —— 这就是"用图标字体当图标"的降级方式。
+#if defined(ALGUI_DASH_ICON_FONT_UTF8)
+/// 图标字体族（Windows 的 Segoe Fluent Icons）。存成变量而不是直接用宏：
+/// 宏是字符串字面量，拿它跟 nullptr 比会触发 C4130（常量地址的逻辑操作）。
+constexpr const char* kIconFont = ALGUI_DASH_ICON_FONT_UTF8;
+constexpr const char* kGlyphMinimize = "\xEE\xA4\xA1";   // U+E921 ChromeMinimize
+constexpr const char* kGlyphMaximize = "\xEE\xA4\xA2";   // U+E922 ChromeMaximize
+constexpr const char* kGlyphClose    = "\xEE\xA2\xBB";   // U+E8BB ChromeClose
+#else
+constexpr const char* kIconFont = nullptr;
+constexpr const char* kGlyphMinimize = "—";
+constexpr const char* kGlyphMaximize = "□";
+constexpr const char* kGlyphClose    = "✕";
+#endif
+
 constexpr float kSidebarW  = 220.0f;
 constexpr float kTitleH    = 44.0f;
 constexpr float kStatusH   = 34.0f;
@@ -126,6 +158,34 @@ int32_t ALG_CALL panel_proc(alg_widget* self, int32_t event,
     }
 }
 
+/// "dashboard.probe"：一个**只测量、不绘制**的小控件，专给自检用。
+/// 为什么要有它：`alg_canvas_measure_text` 需要一个画布，而画布只在 paint 回调里才有 ——
+/// 于是"换字体后排版真的变了"这件事只能在绘制路径上量。
+struct ProbeState { uint32_t magic = 0; int32_t kind = 0; };
+constexpr uint32_t kProbeMagic = 0x50524F42u;   // 'PROB'
+float g_probe_width[3] = {0.0f, 0.0f, 0.0f};    ///< 0=默认 1=display 字族 2=display 字族+半粗
+
+int32_t ALG_CALL probe_proc(alg_widget* self, int32_t event,
+                            const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<ProbeState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kProbeMagic;
+            state->kind = 0;
+            return 1;
+        case ALG_WE_PAINT: {
+            if (info->canvas == nullptr) return 0;
+            const alg_size size = alg_canvas_measure_text(info->canvas, self,
+                                                          "作品监控 128 Workspace 中文", 0.0f);
+            if (state->kind >= 0 && state->kind < 3) g_probe_width[state->kind] = size.w;
+            return 0;                 // 什么都不画
+        }
+        default:
+            return 0;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -134,7 +194,7 @@ int main(int argc, char** argv) {
 
     alg_engine_desc engine_desc{};
     engine_desc.struct_size = sizeof(engine_desc);
-    engine_desc.default_font_utf8 = "Microsoft YaHei UI";
+    engine_desc.default_font_utf8 = ALGUI_DASH_BODY_FONT_UTF8;
     engine_desc.default_font_size = 13.0f;
     alg_engine* engine = alg_engine_create(&engine_desc);
     if (engine == nullptr) {
@@ -151,12 +211,22 @@ int main(int argc, char** argv) {
     panel_class.cursor = ALG_CURSOR_ARROW;
     panel_class.proc = &panel_proc;
     alg_widget_class_register(engine, &panel_class);
+
+    alg_widget_class probe_class{};
+    probe_class.struct_size = sizeof(probe_class);
+    probe_class.class_name_utf8 = "dashboard.probe";
+    probe_class.user_data_size = sizeof(ProbeState);
+    probe_class.flags = 0;
+    probe_class.cursor = ALG_CURSOR_ARROW;
+    probe_class.proc = &probe_proc;
+    alg_widget_class_register(engine, &probe_class);
+
     algui_extras_register(engine);               // 扩展控件（按钮/开关/滑块…）
 
     alg_window_desc window_desc{};
     window_desc.struct_size = sizeof(window_desc);
     window_desc.title_utf8 = "AlGUI 控制台 · 作品监控";
-    window_desc.width = 960;
+    window_desc.width = 1040;
     window_desc.height = 620;
     // 无边框：客户区 = 整窗，圆角与投影交给系统（DWM），画布保持不透明 → ClearType 文字清晰
     window_desc.flags = ALG_WINDOW_FRAMELESS;
@@ -182,6 +252,25 @@ int main(int argc, char** argv) {
     // 自检定位色块（客户区 (3,3) 起 6x6）：屏幕实拍时靠它在整屏里找到本窗口。
     // **只在自检时画** —— 正常跑的时候它就是个碍眼的绿点。
     if (self_test || window_test) add_panel(root, 3, 3, 6, 6, kMarker, 0.0f);
+
+    // 排版测量探针（只在自检时建三个 1x1 的小控件）：靠它们在**绘制路径**上量宽度，
+    // 证明"换字体/换字重之后排版真的变了"，而不是只把属性写进去躺着
+    if (self_test || window_test) {
+        for (int kind = 0; kind < 3; ++kind) {
+            const alg_rect probe_rect{client.w - 4.0f - static_cast<float>(kind) * 2.0f,
+                                      client.h - 4.0f, 1.0f, 1.0f};
+            alg_widget* probe = alg_widget_create_ex(root, "dashboard.probe", &probe_rect);
+            if (probe == nullptr) continue;
+            auto* state = static_cast<ProbeState*>(alg_widget_user_data(probe));
+            if (state != nullptr) state->kind = kind;
+            // 探针 1 换 display 字族；探针 2 保持默认字族但加粗 ——
+            // 为什么不给探针 2 也用 display 字族：Bahnschrift 的"半粗"是**独立的字族名**
+            // （Bahnschrift SemiBold），请求 Bold 会回落成 Regular，那样断言的是字体的脾气、
+            // 不是我们的实现。用一套真有粗体的字族（雅黑）才测得到"字重真的传到了后端"。
+            if (kind == 1) alg_widget_set_font_family(probe, ALGUI_DASH_DISPLAY_FONT_UTF8);
+            if (kind == 2) alg_widget_set_font_weight(probe, 700);
+        }
+    }
 
     // 品牌块：一个圆角方标 + 两行字
     add_panel(root, 16, 16, 34, 34, kAccent, 10.0f);
@@ -210,18 +299,28 @@ int main(int argc, char** argv) {
     const float content_w = client.w - kSidebarW;
     add_panel(root, content_x, 0, content_w, kTitleH, kTitleBar, 0.0f);
     add_panel(root, content_x, kTitleH - 1, content_w, 1, kLine, 0.0f);
-    add_label(root, content_x + 24, 12, 320, 22, "作品监控", 15.0f, kTextMain);
+    // 标题栏文字：**半粗 + 省略号**（标题长了就裁成 "…"，而不是硬切半个字）
+    alg_widget* title_label = add_label(root, content_x + 24, 12, 420, 22,
+                                        "作品监控 · 实时跟踪 14 位作者的作品更新", 15.0f, kTextMain);
+    alg_widget_set_font_weight(title_label, 600);
+    alg_widget_set_text_ellipsis(title_label, 1);
 
-    // 三个窗口按钮：最小化 / 最大化 / 关闭（图标字体留给切片 ②，先用文字符号）。
+    // 三个窗口按钮：最小化 / 最大化 / 关闭。
+    // 字形来自**图标字体**（有的话），所以不用素材、任意 DPI 清晰、颜色跟着文字色走。
     // 注意它们**必须**真的接上窗口动作 —— 否则就是"看得见、点不动"的假按钮。
-    const char* titles[] = {"—", "□", "✕"};
+    const char* titles[] = {kGlyphMinimize, kGlyphMaximize, kGlyphClose};
     alg_click_fn actions[] = {&on_minimize_click, &on_maximize_click, &on_close_click};
     const char* names[] = {"最小化", "最大化", "关闭"};
     for (int i = 0; i < 3; ++i) {
         const alg_rect rect{content_x + content_w - kButtonW * (3 - i) - 6, 8, kButtonW - 4, 28};
         alg_widget* button = alg_widget_create_ex(root, ALGUI_CLASS_ICON_BUTTON, &rect);
         alg_widget_set_text(button, titles[i]);
-        alg_widget_set_font_size(button, 13.0f);
+        if (kIconFont != nullptr) {
+            alg_widget_set_font_family(button, kIconFont);
+            alg_widget_set_font_size(button, 11.0f);      // 图标字体按字号缩放
+        } else {
+            alg_widget_set_font_size(button, 13.0f);
+        }
         algui_icon_button_set_bg(button, ALG_STATE_NORMAL, kTitleBar);
         algui_icon_button_set_bg(button, ALG_STATE_HOVER,
                                  i == 2 ? alg_color{220, 38, 38, 255} : alg_color{229, 231, 236, 255});
@@ -252,10 +351,24 @@ int main(int argc, char** argv) {
 
     add_panel(root, content_x + 344, kTitleH + 44, 250, 62, kCard, 14.0f);
     add_label(root, content_x + 364, kTitleH + 56, 200, 18, "今日新作品", 11.0f, kTextDim);
-    add_label(root, content_x + 364, kTitleH + 74, 200, 26, "128", 22.0f, kTextMain);
+    // 大数字单独一套字体 + 半粗：这就是"排版分级"最显眼的那一处（V55 用的是 Bahnschrift）
+    alg_widget* stat1 = add_label(root, content_x + 364, kTitleH + 74, 200, 26, "128", 22.0f, kTextMain);
+    alg_widget_set_font_family(stat1, ALGUI_DASH_DISPLAY_FONT_UTF8);
+    alg_widget_set_font_weight(stat1, 600);
     add_panel(root, content_x + 344, kTitleH + 122, 250, 62, kCard, 14.0f);
     add_label(root, content_x + 364, kTitleH + 134, 200, 18, "已下载", 11.0f, kTextDim);
-    add_label(root, content_x + 364, kTitleH + 152, 200, 26, "1024", 22.0f, kTextMain);
+    alg_widget* stat2 = add_label(root, content_x + 364, kTitleH + 152, 200, 26, "1024", 22.0f, kTextMain);
+    alg_widget_set_font_family(stat2, ALGUI_DASH_DISPLAY_FONT_UTF8);
+    alg_widget_set_font_weight(stat2, 600);
+
+    // 等宽 + 省略号：那个 demo 右侧的"作者链接"块就是这个样子
+    add_panel(root, content_x + 614, kTitleH + 44, 200, 140, kCard, 14.0f);
+    add_label(root, content_x + 628, kTitleH + 56, 172, 18, "作者链接", 11.0f, kTextDim);
+    alg_widget* url = add_label(root, content_x + 628, kTitleH + 80, 172, 18,
+                                "https://www.douyin.com/user/MS4wLjABAAAAH…", 11.0f,
+                                alg_color{79, 70, 229, 255});
+    alg_widget_set_font_family(url, ALGUI_DASH_MONO_FONT_UTF8);   // 路径/链接用等宽
+    alg_widget_set_text_ellipsis(url, 1);                        // 单行裁成 "…"
 
     // ------------------------------------------------------------ 状态栏 ----
     add_panel(root, content_x, client.h - kStatusH, content_w, 1, kLine, 0.0f);
@@ -276,7 +389,7 @@ int main(int argc, char** argv) {
 
         // 1) 形态与初始状态
         check(alg_window_is_maximized(window) == 0, "初始不是最大化");
-        check(static_cast<int>(client.w) == 960 && static_cast<int>(client.h) == 620,
+        check(static_cast<int>(client.w) == window_desc.width && static_cast<int>(client.h) == window_desc.height,
               "无边框窗口的客户区 = 请求尺寸（没有系统边框占掉一圈）",
               std::to_string(static_cast<int>(client.w)) + "x" +
                   std::to_string(static_cast<int>(client.h)));
@@ -508,6 +621,18 @@ int main(int argc, char** argv) {
         const char* output = "algui_dashboard.png";
         const int rendered = alg_window_render_to_png(window, output, 0, 0);
         check(rendered == 1, "离屏渲染成功", output);
+
+        // 6) 排版分级：探针在**绘制路径**上量过同一段文字（渲然后才有值）
+        std::printf("[dashboard] 排版探针: 默认=%.1f, display 字族=%.1f, display+粗=%.1f\n",
+                    static_cast<double>(g_probe_width[0]), static_cast<double>(g_probe_width[1]),
+                    static_cast<double>(g_probe_width[2]));
+        check(g_probe_width[0] > 0.0f, "排版探针量到了宽度（绘制路径通了）");
+        check(g_probe_width[1] != g_probe_width[0],
+              "换字体族后排版宽度真的变了（不是只写进属性）",
+              std::to_string(g_probe_width[0]) + " → " + std::to_string(g_probe_width[1]));
+        check(g_probe_width[2] > g_probe_width[0],
+              "同一字族加粗到 700 后宽度变大（字重真的到了后端）",
+              std::to_string(g_probe_width[0]) + " → " + std::to_string(g_probe_width[2]));
 
         if (window_test) std::printf("[dashboard] 窗口自检%s（失败 %d 项）\n",
                                      failures == 0 ? "通过 ✔" : "失败 ✘", failures);

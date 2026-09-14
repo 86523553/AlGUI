@@ -148,6 +148,7 @@ uint64_t style_key(const TextStyle& style) {
     mix(static_cast<uint64_t>(style.weight));
     mix(style.italic ? 1u : 0u);
     mix(style.wrap ? 1u : 0u);
+    mix(style.ellipsis ? 1u : 0u);
     return h;
 }
 
@@ -456,7 +457,8 @@ void CairoSurface::sync_text(const TextRun& run, float max_width) {
 
     const TextStyle& style = *run.style;
     const uint64_t style_hash = style_key(style);
-    const float width = style.wrap ? (max_width > 1.0f ? max_width : 1.0f) : -1.0f;
+    // 省略号也要有宽度才裁得动 —— pango 的 ellipsize 只在设了 width 时生效
+    const float width = (style.wrap || style.ellipsis) ? (max_width > 1.0f ? max_width : 1.0f) : -1.0f;
     const uint64_t key = text_key(run, style_hash, width);
 
     if (key == text_key_ && run.text->revision() == text_rev_) {
@@ -475,8 +477,14 @@ void CairoSurface::sync_text(const TextRun& run, float max_width) {
     if (style.wrap) {
         pango_layout_set_width(layout_, static_cast<int>(width * PANGO_SCALE));
         pango_layout_set_wrap(layout_, PANGO_WRAP_WORD_CHAR);
+        pango_layout_set_ellipsize(layout_, PANGO_ELLIPSIZE_NONE);
+    } else if (style.ellipsis) {
+        // 单行：给宽度 + 末尾省略号（与 DWrite 的 trimming 对应）
+        pango_layout_set_width(layout_, static_cast<int>(width * PANGO_SCALE));
+        pango_layout_set_ellipsize(layout_, PANGO_ELLIPSIZE_END);
     } else {
         pango_layout_set_width(layout_, -1);
+        pango_layout_set_ellipsize(layout_, PANGO_ELLIPSIZE_NONE);
     }
 
     text_rev_ = run.text->revision();

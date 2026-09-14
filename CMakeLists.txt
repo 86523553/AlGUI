@@ -155,10 +155,33 @@ add_executable(algui_controls_test tests/extras/controls_test.cpp)
 target_include_directories(algui_controls_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(algui_controls_test PRIVATE algui)
 
+# 排版分级：字体族/字重/字号/省略号（v0.9 ②）
+# 判据是**测量宽度**而不是属性读回 —— 只读回属性的话，后端把 family 丢掉也能过
+add_executable(algui_typography_test tests/core/typography_test.cpp)
+target_include_directories(algui_typography_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_typography_test PRIVATE algui)
+
 # dashboard 示例：无边框自绘标题栏的"现代后台"窗口（照着 ExDUIR demo_dashboard 的观感复刻）
 # 它是 v0.9 那批窗口/排版/滚动/数据控件能力的**验收场**：每加一块能力，这里就多一排断言
 add_executable(algui_dashboard demo/dashboard.cpp)
 target_link_libraries(algui_dashboard PRIVATE algui)
+if(WIN32)
+  # 排版分级用的三套字体：正文 / 图标 / 大数字 / 等宽。
+  # Linux 上没有 Segoe Fluent Icons 与 Bahnschrift（Windows 专有），所以那边退回系统字体
+  # 与文本符号 —— 这也正是"字体分级"该有的降级方式。
+  # **正文也必须按平台给**：Linux 上写 "Microsoft YaHei UI" 会被 fontconfig 换成默认字体，
+  # 于是"正文"和"大数字"解析到同一套字，排版探针就量不出差异了（Linux 回归当场抓到）。
+  target_compile_definitions(algui_dashboard PRIVATE
+    ALGUI_DASH_BODY_FONT_UTF8="Microsoft YaHei UI"
+    ALGUI_DASH_ICON_FONT_UTF8="Segoe Fluent Icons"
+    ALGUI_DASH_DISPLAY_FONT_UTF8="Bahnschrift SemiBold"
+    ALGUI_DASH_MONO_FONT_UTF8="Cascadia Mono")
+else()
+  target_compile_definitions(algui_dashboard PRIVATE
+    ALGUI_DASH_BODY_FONT_UTF8="Noto Sans CJK SC"
+    ALGUI_DASH_DISPLAY_FONT_UTF8="DejaVu Sans"
+    ALGUI_DASH_MONO_FONT_UTF8="DejaVu Sans Mono")
+endif()
 
 if(ALGUI_BUILD_DECL)
   # 样式表解析/层叠的断言测试（语义钉死：特异性、伪类槽、变量、以及"不支持的必须报出来"）

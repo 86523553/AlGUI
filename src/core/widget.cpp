@@ -2,6 +2,7 @@
 
 #include "backend/backend.h"
 #include "core/engine.h"
+#include "core/style_names.h"
 #include "core/window.h"
 
 #include <cstdio>
@@ -73,8 +74,28 @@ void Widget::collect_focusable(std::vector<Widget*>& out) {
 void Widget::paint_tree(Canvas& c, const RectF* clip) {
     if (!visible_) return;
     if (clip != nullptr && !intersects(bounds_, *clip)) return;   // 脏矩形剔除
+    sync_typography();                                            // 样式里的排版 → TextStyle
     paint(c);
     for (const auto& ch : children_) ch->paint_tree(c, clip);
+}
+
+/// 样式属性 → TextStyle。
+/// 为什么要这一层：`TextStyle` 是**后端唯一认的东西**（D2D 建 IDWriteTextFormat、pango 建
+/// PangoFontDescription，两边的缓存键都用它），而"排版分级"必须能被样式表表达
+/// （大数字换 Bahnschrift、路径换等宽、图标按钮换图标字体）。
+/// 所以规则是：**样式属性是唯一真源**，绘制/测量前同步一次到 `style_`。
+/// 直接调 setter 也是写这些属性（见 ABI 层），于是 CSS 与代码不会各说各话。
+void Widget::sync_typography() {
+    style_.size = style_values_.number(style_names::kFontSize, style_.size);
+    const float weight = style_values_.number(style_names::kFontWeight,
+                                              static_cast<float>(style_.weight));
+    style_.weight = static_cast<int>(weight + 0.5f);
+    style_.italic = style_values_.number(style_names::kFontItalic, style_.italic ? 1.0f : 0.0f) != 0.0f;
+    style_.ellipsis = style_values_.number(style_names::kTextEllipsis,
+                                           style_.ellipsis ? 1.0f : 0.0f) != 0.0f;
+    // 字体族只在真写过的时候覆盖：默认族来自引擎配置，写成空串会让后端去找空字体名
+    const std::string_view family = style_values_.string(style_names::kFontFamily, {});
+    if (!family.empty()) style_.font_family_utf8.assign(family.data(), family.size());
 }
 
 bool Widget::tick_tree(float dt_ms, RectF* dirty) {

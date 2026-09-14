@@ -50,6 +50,10 @@ static_assert(std::string_view(ALG_STYLE_GRADIENT_AXIS) == alg::style_names::kGr
 static_assert(std::string_view(ALG_STYLE_PRESS_OFFSET_X) == alg::style_names::kPressOffsetX);
 static_assert(std::string_view(ALG_STYLE_PRESS_OFFSET_Y) == alg::style_names::kPressOffsetY);
 static_assert(std::string_view(ALG_STYLE_FONT_SIZE) == alg::style_names::kFontSize);
+static_assert(std::string_view(ALG_STYLE_FONT_FAMILY) == alg::style_names::kFontFamily);
+static_assert(std::string_view(ALG_STYLE_FONT_WEIGHT) == alg::style_names::kFontWeight);
+static_assert(std::string_view(ALG_STYLE_FONT_ITALIC) == alg::style_names::kFontItalic);
+static_assert(std::string_view(ALG_STYLE_TEXT_ELLIPSIS) == alg::style_names::kTextEllipsis);
 static_assert(ALG_STYLE_ANY_STATE == alg::kAnyState);
 
 // ---- 控件级事件与归一化按键也必须逐值一致 -----------------------------------
@@ -410,7 +414,45 @@ void ALG_CALL alg_widget_set_text_color(alg_widget* widget, alg_color color) {
 }
 
 void ALG_CALL alg_widget_set_font_size(alg_widget* widget, float size) {
-    if (alg::Widget* w = as_widget(widget); w != nullptr && size > 0.0f) w->style().size = size;
+    // 排版四个属性都走**命名样式属性**：这样"代码里设的"和"样式表里写的"是同一件事，
+    // 不会出现"CSS 改了字号，但某个 setter 记的旧值又把它盖回去"。
+    if (alg::Widget* w = as_widget(widget); w != nullptr && size > 0.0f) {
+        w->style_values().set_number(alg::style_names::kFontSize, size);
+        w->sync_typography();
+        w->invalidate();
+    }
+}
+
+void ALG_CALL alg_widget_set_font_family(alg_widget* widget, const char* family_utf8) {
+    if (alg::Widget* w = as_widget(widget); w != nullptr && family_utf8 != nullptr) {
+        w->style_values().set_string(alg::style_names::kFontFamily, family_utf8);
+        w->sync_typography();
+        w->invalidate();
+    }
+}
+
+void ALG_CALL alg_widget_set_font_weight(alg_widget* widget, int32_t weight) {
+    if (alg::Widget* w = as_widget(widget)) {
+        w->style_values().set_number(alg::style_names::kFontWeight, static_cast<float>(weight));
+        w->sync_typography();
+        w->invalidate();
+    }
+}
+
+void ALG_CALL alg_widget_set_font_italic(alg_widget* widget, int italic) {
+    if (alg::Widget* w = as_widget(widget)) {
+        w->style_values().set_number(alg::style_names::kFontItalic, italic ? 1.0f : 0.0f);
+        w->sync_typography();
+        w->invalidate();
+    }
+}
+
+void ALG_CALL alg_widget_set_text_ellipsis(alg_widget* widget, int ellipsis) {
+    if (alg::Widget* w = as_widget(widget)) {
+        w->style_values().set_number(alg::style_names::kTextEllipsis, ellipsis ? 1.0f : 0.0f);
+        w->sync_typography();
+        w->invalidate();
+    }
 }
 
 void ALG_CALL alg_widget_set_text_wrap(alg_widget* widget, int wrap) {
@@ -649,7 +691,8 @@ void ALG_CALL alg_canvas_draw_text(alg_canvas* canvas, alg_widget* owner, const 
     alg::Widget* w = as_widget(owner);
     if (c == nullptr || w == nullptr || text_utf8 == nullptr || rect == nullptr) return;
 
-    // 临时 TextStore：字体族/字号取自 owner 控件的样式
+    // 临时 TextStore：字体族/字号/字重/斜体取自 owner 控件的样式
+    w->sync_typography();      // 样式表可能刚改过排版：测量前先落进 TextStyle
     const alg::TextStore text(text_utf8);
     const alg::TextRun run{&text, &w->style()};
     c->draw_text(run, to_rect(*rect), to_color(color), to_halign(h), to_valign(v));
@@ -661,6 +704,7 @@ alg_size ALG_CALL alg_canvas_measure_text(alg_canvas* canvas, alg_widget* owner,
     alg::Widget* w = as_widget(owner);
     if (c == nullptr || w == nullptr || text_utf8 == nullptr) return alg_size{0.0f, 0.0f};
 
+    w->sync_typography();
     const alg::TextStore text(text_utf8);
     const alg::TextRun run{&text, &w->style()};
     const alg::SizeF size = c->measure_text(run, max_width);
