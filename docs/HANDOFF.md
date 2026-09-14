@@ -14,11 +14,16 @@
 |---|---|---|
 | ① | 无边框圆角窗体（DWM 圆角/阴影）+ 客户区拖拽/边缘缩放 + 自绘标题栏 + 窗口动作（最小化/最大化/置顶/关闭） | ✅ 完成（提交 `3d8d5c8`），两平台验证 |
 | ② | 字体分级（`family/weight/italic` + `text-ellipsis`）+ 图标字体当图标 | ✅ 完成（提交 `e7d0436`），两平台验证 |
-| ③ | 滚轮事件投给控件 + `scroll_view` 扩展控件 + 最小可用的行列/网格布局容器 | ⬜ 下一步 |
-| ④ | 数据控件：表格 `list_view` + 卡片网格 + 分段控件 + Toast + Spinner + 载入遮罩 | ⬜ |
+| ③ | 滚轮事件投给控件 + `scroll_view` 扩展控件 + 最小可用的行列/网格布局容器 | ✅ 完成（提交 `35db767`），两平台验证 |
+| ④ | 数据控件：表格 `list_view` + 分段控件 + Toast + Spinner + 载入遮罩（+ 主题/导航跟随收口） | ✅ 完成（提交 `d4bb0c3` / `0ec6478`），两平台验证 |
 
-验收场是新的 `demo/dashboard.cpp`（目标 `algui_dashboard`）：每加一块能力就往里加一排断言，
-最终它应该看起来就像那个 V55 控制台（浅/深主题、Bento 网格、侧栏跟随、Toast、遮罩）。
+**四块都完成了**：现在 `algui_dashboard` 就是一个"那种窗口" —— 12 列 Bento 网格、
+30 行自绘表格（表头固定、斑马纹、选中、滚轮/键盘）、导航跟随、浅/深两套主题、
+刷新遮罩 + 转圈 + 浮动提示，全部由控件搭出来、**没有一处手算坐标表**。
+
+验收场是 `demo/dashboard.cpp`（目标 `algui_dashboard`）：每加一块能力就往里加一排断言。
+浅色与深色各渲染一张 PNG（`algui_dashboard.png` / `algui_dashboard_dark.png`），
+像素由 `tools/dev/png_probe.py` 断言（7 点 + 6 点，两平台同一套坐标）。
 
 **参考物给我们的三条关键信息**（读过它的 README/源码，省得重新读）：
 1. 它的观感差异**主要来自排版分级**（雅黑 12~14 正文 / Bahnschrift 大数字 / Cascadia Mono 路径 /
@@ -94,10 +99,14 @@ algui_decl_test       exit 0   44 项断言
 algui_document_test   exit 0   21 项断言
 algui_edit_box_test   exit 0   55 项断言（含真消息循环 + WM_CHAR 代理对那一段）
 algui_controls_test   exit 0   47 项断言（第二批控件 + 指针捕获）
+algui_layout_test     exit 0   21 项断言（滚轮上浮 / 滚动区 / 行·列·网格 / fill-parent）
+algui_list_view_test  exit 0   21 项断言（自绘表格：命中 / 悬停 / 滚动 / 键盘 / 列几何）
+algui_feedback_test   exit 0   27 项断言（转圈 / 浮动提示 / 遮罩模态 / 分段控件）
 algui_demo --selftest         exit 0
 algui_demo --window-selftest  exit 0   27/27 像素采样通过，脏区重绘 ~0.3 ms/帧
-algui_dashboard --selftest / --window-selftest  exit 0   （无边框窗体：窗口动作 + 四种 NCHITTEST 回答
-                                                + 屏幕实拍量"客户区撑满整窗 + DWM 圆角生效"）
+algui_dashboard --selftest / --window-selftest  exit 0   35 条断言 + 屏幕实拍 6 点
+                                                （无边框窗体：窗口动作 + 四种 NCHITTEST 回答
+                                                 + 客户区撑满整窗 + DWM 圆角 + 网格卡片 + 画布）
 ```
 
 顺带把 `ALGUI_BUILD_DECL=OFF` 也编了一遍并跑通（`build\nodecl`，两种配置都无警告）：
@@ -106,12 +115,13 @@ algui_dashboard --selftest / --window-selftest  exit 0   （无边框窗体：�
 **Linux（用户服务器，Ubuntu 20.04 / GCC 9）**：由 `tools/dev/linux_build.sh` 一键跑完 —— 本轮实测
 
 ```
-六个测试全过（json / decl / document / edit_box / controls；无头那次打印"X11 真按键路径：跳过"）
+九个测试全过（json / decl / document / edit_box / controls / typography / layout / list_view / feedback）
+dashboard 自检全过（网格几何 + 表格滚动选中 + 导航跟随 + 主题切换 + 遮罩倒计时）
 无头自检 → algui_selftest.png；png_probe 16 项像素断言全过
-（含编辑框光标/聚焦边框/密码框底色 + 勾号多边形/开关滑块/滑块填充/进度条填充）
+dashboard 两张 PNG（浅/深）→ png_probe 7 + 6 项像素断言全过
 Xvfb 真实窗口：背景色 500,185 命中 + 7 个素材色（含滑块与进度条填充）→ X11_WINDOW_PAINTED_OK
 Xvfb 下再跑 algui_edit_box_test：真 X11 按键（XSendEvent）→ 字符进焦点控件、Shift/空格/退格/Home 全对
-末行 LINUX_BUILD_DONE
+末行 LINUX_BUILD_DONE（exit 0）
 ```
 
 **提交序列（本轮会话）**
@@ -280,9 +290,45 @@ XCGUI 是 80 个硬编码 setter）。
   测量要画布，而画布只在 paint 回调里才有 —— 于是用一个"只测量、不绘制"的探针控件：
   `tests/core/typography_test.cpp` 与 dashboard 自检里各有一套。
 
+### 3.9 滚动、布局容器与"行不是控件"（v0.9 ③④，提交 `35db767` / `d4bb0c3`）
+
+内核只加了四件**通用**的东西（都没有控件概念），控件全在 `extras/`：
+
+* `ALG_WE_WHEEL`：先给指针下的控件，**返回 0 就沿父链上浮**（嵌套滚动区靠这条）。
+  投递用**局部坐标**（与鼠标事件同一套）。**只投给"参与命中"的控件**
+  （`hit_test` 而不是 `hit_test_any`）—— 透明的装饰面板/提示挂载区不该把滚轮吃掉
+* 控件树查询 `alg_widget_child_count / child_at / parent`：滚动区要平移孩子、布局容器要摆孩子、
+  单选组要知道同组有谁。不给的话 extras 只能自建全局表记账，生命周期会很难管
+* `alg_widget_set_clip_children`：把孩子裁在自己矩形内，**默认关闭**（label 溢出、阴影是故意的越界）
+* `alg_window_inject_wheel`：无头自检滚不了轮
+
+**滚动区**（`algui.scroll_view`）结算的三条规矩（每条都是被逼出来的）：
+1. `offset`（期望）与 `applied`（孩子已反映的）**分开记** —— 只用一个字段时，外面写 10000
+   越界、夹取后的差值是 -9700，孩子直接被甩到几万像素外
+2. 滚动区**自己被布局挪走**时孩子按差值跟着挪（放进网格后窗口改尺寸就会挪）
+3. **这一轮新加的孩子不吃"位置差值"**：它们是刚按当前位置摆好的，再推一遍内容高度就会凭空多一段
+
+**布局容器**（`column` / `row` / `grid`）：绘制时结算（幂等、不依赖尺寸变化通知），
+`algui_layout_apply` 是显式入口（测试与"自检要先拿到正确坐标"的场合）。
+网格用 `grid-columns` + 每个孩子的 `grid-col/row/col-span/row-span`；`fill-parent` 让容器跟父走。
+容器还能当底板（设了 `background` 就铺一层圆角底）—— 于是滚动区里的"行"既是布局单元又是视觉单元。
+
+**列表视图**（`algui.list_view`）是这一轮最要紧的判断：**整张表就是一个控件，行不是控件**。
+两条理由：① 一千行 = 一千个控件，句柄表/命中/绘制遍历全跟着长；② 悬停/选中必须高亮整行，
+而行若由"容器 + label"拼成，鼠标在文字上时命中的是 label，行自己根本收不到 hover。
+所以走 XCGUI 那种"自绘 + 行模型"：列宽/文本/选中/滚动都在这一个控件里。
+代价说清楚：单元格里放不了别的控件（要的话得另加"子控件单元格"模式）。
+
+**动画小组件**：`spinner`（一圈渐隐圆点，只用 fill_ellipse，停表后不再要帧）、
+`toast`（右下角弹出、旧的往上叠、到点自己销毁、点一下提前收）、
+`overlay`（半透明遮罩 + 孩子居中 + 吃掉点击/滚轮）、`segmented`（一排选项 + 滑动的药丸）。
+
+**主题**（dashboard 里示范）：不是内核概念 —— 把"角色"写进控件的样式属性（`dash-role`），
+切主题时递归整棵树按角色重新上色。**不重建界面**（表格的行与选中都还在）。
+注意：建完之后也要刷一遍，否则首次启动会缺那些"只能成套给"的颜色（表格斑马纹/表头色/按钮悬停色）。
+
 ---
 
-## 4. 真 bug 日志（这一轮会话踩到的，都值得记）
 
 1. **`alg_widget_state()` 函数名撞 `alg_widget_state` 类型名**
    → C++ 里函数声明遮住类型名，`algui.hpp` 所有形参声明 C2061。已改名 `alg_widget_get_state`。
@@ -396,6 +442,37 @@ XCGUI 是 80 个硬编码 setter）。
     * 像素采样点取在形状**边缘**上会测到抗锯齿混色（勾号实得 #E6F1EC 而不是 #FFFFFF）——
       取点要落在整像素都在形状内部的位置。
 
+### v0.9 ③④（滚动/布局/表格/动画这一轮，提交 35db767 / d4bb0c3 / 0ec6478）
+
+29. **在自己的事件回调里销毁控件 → 直接崩**（toast 到点自毁的第一版）。
+    根因：`tick_tree` 正在遍历 `children_`，删孩子把迭代器弄坏了。
+    ExDUIR 靠 posted message 绕开这件事，这里把同一思路做进内核：
+    `Widget::request_destroy()` + `Window::sweep_destroyed()`，投递期间只打标记，
+    一轮事件/一帧走完再统一摘下来析构；`begin_delivery/end_delivery` **计数**（投递会嵌套），
+    ABI 层据此决定"立刻销毁"还是"延后销毁" —— 投递之外仍然是立刻销毁，语义不打折扣。
+30. **窗口里的裸指针登记处没清**：上一坑修完，紧接着是"遮罩销毁后再点击打到刚分配出来的
+    分段控件"——`pressed_` / `hover_` / `focus_` 都是裸指针，控件被销毁却没摘掉，
+    下一次投递就是 use-after-free（把新控件的魔数写坏，后续点击全失效）。
+    → `Window::forget_widget()`，销毁前必须调。
+31. **两个坐标系混用（第二次栽）**：命中用"指针局部坐标"，控件矩形却是窗口坐标。
+    表格放在 y=40 时，行号整整偏一行；分段控件更直接（拿局部 y 去比 `body.y`，恒为"不在里面"）。
+    → 两处都改成"只用高度/局部原点比"。**测试也改了**：表格特意放在 y=40 而不是原点
+    （放在原点时两者恰好相等，这类 bug 测不出来 —— 与 v0.8 的滑块那条是同一个坑）。<br>
+    同类：`layout.wheel_spy` 那个计数控件必须声明 `ALG_WCF_INTERACTIVE`，
+    否则"滚轮只投给参与命中的控件"这条把它挡在门外。
+32. **透明的装饰面板把滚轮吃掉**：提示挂载区（一块透明普通面板）盖在表格上，
+    滚轮投给它 → 它不认领 → 沿父链上浮 → 父链里没有底下的表格（它是兄弟节点）。
+    → 滚轮改用 `hit_test`（只认参与命中的控件）。装饰性面板不该截胡滚轮。
+33. **主题只刷"切的时候"**：表格的斑马纹/表头色、图标按钮的悬停色这些"成套给"的属性
+    只在 `switch_theme` 里写，于是**首次启动**的界面缺这些颜色（离屏截图里那几张表是白的）。
+    → 建完界面按角色刷一遍（幂等），"初始状态"和"切过一次再切回来"就完全一致。
+34. **屏幕实拍会被别的窗口盖住**：表格内部那两点像素断言时对时错（这台机器上常有别的窗口
+    压住屏幕中心）。→ **界面内容的像素证据一律改由离屏 PNG + png_probe 断言**
+    （确定性），屏幕实拍只保留"窗口级"的几条（边框/圆角/侧栏/标题栏/画布/卡片）。
+35. **`png_probe.py --tolerance N` 会把 N 当成坐标规格**：断言全对却多一条"坐标解析失败"
+    （值没有被跳过）→ 修掉。顺带：`linux_build.sh` 以前**总是退 0**，
+    现在每段记账、失败就 `LINUX_BUILD_FAILED` + 非 0 退出（"全绿"不该靠人眼翻日志）。
+
 ### 过程教训（工具/环境）
 
 * **不要用 PowerShell 重定向改源码**（会把 UTF-8 写成 GBK、丢掉换行）。用 edit/write 工具；
@@ -457,19 +534,33 @@ XCGUI 是 80 个硬编码 setter）。
 
 ## 7. 下一步（按优先级）
 
-### 7.0 继续 v0.9 的四块（当前主线，见 §0.5）
+### 7.0 v0.9 四块 —— **已全部完成**（见 §0.5，提交 3d8d5c8 / e7d0436 / 35db767 / d4bb0c3 / 0ec6478）
 
-* **② 字体分级 + 省略号**（下一条就做这个）：ABI 补 `alg_widget_set_font_family/weight/italic`
+下一步最值得做的（按"离'那种窗口'还差多少"排）：
+
+* **列表视图的子控件单元格**：现在单元格只能画文本。要放开关/进度条/图标就得有
+  "子控件单元格"模式（表格把子控件摆到对应单元格里）—— ExDUIR 的 `listview` 是
+  每行一个 item 对象，这条是它唯一比我们强的地方。
+* **表格的列头点击排序 / 拖列宽**：命中与几何都已经有了，加两段交互即可。
+* **编辑框的选区 + 剪贴板 + 撤销**（见 7.1，最影响"能不能真用"）。
+* **文档热重载**（机制只差"监视 mtime + reapply_styles"），以及把 dashboard 的主题
+  从 C++ 里的两套色表换成**样式变量表**（`--var` 自定义属性机制已经就绪，见 §3.2）
+  —— 那样主题就能用 CSS 写，而不用改代码。
+* **v0.10**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
+
+旧的四块说明留在这里备查（已被上面取代）：
+
+* ~~**② 字体分级 + 省略号**~~：ABI 补 `alg_widget_set_font_family/weight/italic`
   与一个 `text-ellipsis` 样式属性（DWrite 侧用 `IDWriteTextLayout::SetTrimming`，
   cairo/pango 侧用 `pango_layout_set_ellipsize`）；然后 dashboard 的标题栏按钮改用
   **Segoe Fluent Icons**（`\xE921` 最小化 / `\xE922` 最大化 / `\xE8BB` 关闭），
   大数字换 `Bahnschrift`、路径换 `Cascadia Mono` —— 这一条直接决定"像不像那个 demo"。
   注意：字体族/字重进 `TextStyle` 后，**后端排版缓存键必须带上它们**
   （D2D 的 `key` 里已经含 family/weight/size，pango 的 `style_key` 也要核对）。
-* **③ 滚轮 + 滚动 + 布局**：`EventKind::Wheel` 现在被 `Window::on_event` 的 default 丢掉
+* ~~**③ 滚轮 + 滚动 + 布局**~~：`EventKind::Wheel` 现在被 `Window::on_event` 的 default 丢掉
   （后端已经在发）；先把它投给指针下的控件（`ALG_WE_WHEEL`），再做 `scroll_view` 扩展控件
   （裁剪 + 偏移 + 可隐藏的细滚动条）与最小可用的 row/column/grid 布局容器。
-* **④ 数据控件**：`list_view`（表头 + 行悬浮/选中 + 单元格自绘 + 滚动）、卡片网格、
+* ~~**④ 数据控件**~~：`list_view`（表头 + 行悬浮/选中 + 单元格自绘 + 滚动）、卡片网格、
   分段控件、Toast（堆叠 + 缓动 + 语义色 + 点击关闭）、Spinner、Overlay（遮罩 + 转圈）。
   这些都能做成纯 extras —— 内核只需要 ③ 的滚轮与事件。
 
@@ -504,16 +595,23 @@ cd F:\dui\AlGUI; cmd /c build.cmd Release
 # 注意：上一个会话留下的 demo 窗口还开着时会在链接处 LNK1104（exe 被占用）→ 先
 #   Stop-Process -Name algui_demo -Force
 
-# 五个测试 + 两个 demo 自检（**都在仓库根目录跑**：声明式层的 "@gear" 是按
+# 九个测试 + 两个 demo 自检（**都在仓库根目录跑**：声明式层的 "@gear" 是按
 # 声明路径相对 cwd 解的，从 build 目录跑会报"素材读不出来"）
 .\build\Release\algui_json_smoke.exe
 .\build\Release\algui_decl_test.exe
 .\build\Release\algui_document_test.exe
 .\build\Release\algui_edit_box_test.exe                # 字符输入通路 + 编辑框（55 项）
 .\build\Release\algui_controls_test.exe                # 第二批控件 + 指针捕获（47 项）
+.\build\Release\algui_typography_test.exe              # 排版分级（判据是测量宽度）
+.\build\Release\algui_layout_test.exe                  # 滚轮/滚动区/行列网格（21 项）
+.\build\Release\algui_list_view_test.exe               # 列表视图（21 项）
+.\build\Release\algui_feedback_test.exe                # 转圈/提示/遮罩/分段（27 项）
 .\build\Release\algui_demo.exe --selftest
-.\build\Release\algui_demo.exe --window-selftest      # 27 采样 + 导出 algui_window_capture.bmp
+.\build\Release\algui_demo.exe --window-selftest       # 27 采样 + 导出 algui_window_capture.bmp
+.\build\Release\algui_dashboard.exe --selftest         # 35 条断言 + 浅/深两张 PNG
+.\build\Release\algui_dashboard.exe --window-selftest  # 再加屏幕实拍 6 点（边框/圆角/侧栏/标题栏/画布/卡片）
 python tools\dev\png_probe.py algui_selftest.png 九宫格角:330,210=DC4646 编辑框光标:40,594=FF5C5C
+python tools\dev\png_probe.py algui_dashboard.png --tolerance 4 画布:228,300=F4F5F7 表格第2行:456,335=FAFAFC
 python tools\dev\make_assets.py                       # 重新生成 assets/*.png（纯 stdlib）
 ```
 
@@ -536,8 +634,9 @@ python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && t
 **没有 xdotool**（所以"真按键"那条测试用 `XSendEvent`，不依赖额外安装）；
 `proxy-service`（Go 代理池，内网 8081 / 公网 12555）**与本项目无关，别碰**。
 
-产物：`build/Release/algui.lib`、`algui_demo.exe`、`algui_*_test.exe`、`algui_selftest.png`、
-`algui_window_capture.bmp`。素材是 `tools/dev/make_assets.py` 的产物且**已入库**（别人 clone 就能跑自检）。
+产物：`build/Release/algui.lib`、`algui_demo.exe`、`algui_dashboard.exe`、`algui_*_test.exe`、
+`algui_selftest.png`、`algui_dashboard.png`、`algui_dashboard_dark.png`、`algui_window_capture.bmp`。
+素材是 `tools/dev/make_assets.py` 的产物且**已入库**（别人 clone 就能跑自检）。
 
 ---
 
@@ -552,10 +651,15 @@ python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && t
 | ABI 设计规则（句柄表/不继承/宏与事件归一/扩展控件/命名不撞车） | §八 |
 | **字符输入通路 + 编辑框**（KeyDown/TextInput 分工、焦点事件、字符簇、掩码、限制） | §十一（整章） |
 | **第二批扩展控件**（逐个对照 ExDUIR：抄了什么、改了什么）+ 画布多边形 + 指针捕获 | §十二（整章） |
-| 验证矩阵（六个测试各断言什么） | §九 |
+| **第三/四批扩展控件**：滚动区、行列网格布局、列表视图（"行不是控件"的理由）、动画小组件 | §十三（整章） |
+| **dashboard 示例**：Bento 网格、导航跟随、两套主题（角色 → 颜色）、遮罩/提示/分段 | §十四（整章） |
+| **v0.9 四块切片的做法与踩坑**（无边框窗体/排版分级/滚动布局/数据控件） | §3.7 ~ §3.9 + §4 |
+| 验证矩阵（九个测试各断言什么） | §九 |
 | vendor 出处、授权、三处跨平台修复 | `third_party/krnln/README.md` |
 | 本轮会话的来龙去脉 | 本文档 |
 
-> 本轮（v0.8）两个平台都跑绿了：Windows 六个测试 + 两个 demo 自检（27 采样），
-> Linux 走 `tools/dev/linux_build.sh` 全流程（六个测试 + 16 项 PNG 断言 + Xvfb 真窗口 + 真 X11 按键）。
+> v0.9 四块（① 无边框窗体 / ② 排版分级 / ③ 滚轮·滚动·布局 / ④ 数据控件）**全部完成**，
+> 两个平台都跑绿：Windows 九个测试 + demo 两种模式 + dashboard 两种模式；
+> Linux 走 `tools/dev/linux_build.sh` 全流程（九个测试 + 16 + 13 项 PNG 断言 + Xvfb 真窗口 + 真 X11 按键），
+> 脚本现在**失败会非 0 退出**（`LINUX_BUILD_FAILED`），不再"只看日志"。
 > 改完代码**两边都跑一遍**再写"已完成"。
