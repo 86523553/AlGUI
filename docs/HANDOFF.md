@@ -618,9 +618,9 @@ python tools\dev\make_assets.py                       # 重新生成 assets/*.pn
 Linux 验证（服务器，用户提供）：
 
 ```powershell
-# 凭据走环境变量，不落盘：ALGUI_SSH_HOST / ALGUI_SSH_PORT / ALGUI_SSH_USER / ALGUI_SSH_PW
-# 地址 61.164.252.245:12552，root；密码由用户提供（本轮用户在对话里给了，所以这一轮跑成了；
-# 它没落盘 —— 想省事可以 setx ALGUI_SSH_PW "…" 持久化到用户环境）
+# 凭据走环境变量，不落盘也不入库：ALGUI_SSH_HOST / ALGUI_SSH_PORT / ALGUI_SSH_USER / ALGUI_SSH_PW
+# （这台验证机的地址与密码**不进仓库** —— 公开仓库里不该出现任何私有主机信息。
+#   自己跑的时候 setx ALGUI_SSH_* "…" 配一次即可；没配就跳过 Linux 那一段）
 cd F:\dui\AlGUI
 git archive --format=tar.gz -o F:\dui\_remote\algui_src.tar.gz --prefix=AlGUI/ HEAD
 python tools\dev\remote.py put F:\dui\_remote\algui_src.tar.gz /root/algui_src.tar.gz
