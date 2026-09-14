@@ -1,9 +1,33 @@
 # AlGUI 会话交接（HANDOFF）
 
 > 给下一个会话的我自己：这份文档是**上下文压缩替代品**。先读它，再动代码。
-> 项目根：`F:\dui\AlGUI`（git 仓库）。工作树在写这份文档时是**干净的**，
-> 最后一个提交见 §2 的提交序列；Windows 已全量验证（见 §2），
-> Linux（X11/Cairo）**这一轮没跑过** —— 服务器凭据不在环境里，见 §8 的说明。
+> 项目根：`F:\dui\AlGUI`（git 仓库）。工作树在写这份文档时是**干净的**。
+> 当前正在做的长期目标：**"做出 ExDUIR demo_dashboard（V55 控制台）那种观感的窗口"**，
+> 分四块推进，见 §7.0 —— 第①块（窗体外观）已完成并在两平台验证过。
+
+## 0.5 当前长期目标：照 ExDUIR demo_dashboard 做"那种窗口"（v0.9）
+
+参考物：`F:\ExDUIR-master\demo_dashboard`（别人的 ExDUIR 项目，截图与踩坑记录都在里面）。
+用户看过之后说"我全都要"，于是立成四块（每块都要：测试断言 + demo 像素采样 + 两平台验证 + 单独提交）：
+
+| # | 内容 | 状态 |
+|---|---|---|
+| ① | 无边框圆角窗体（DWM 圆角/阴影）+ 客户区拖拽/边缘缩放 + 自绘标题栏 + 窗口动作（最小化/最大化/置顶/关闭） | ✅ 完成（提交 `3d8d5c8`），两平台验证 |
+| ② | 字体分级（`family/weight/italic` 的 ABI setter）+ 文字省略号；用图标字体（Segoe Fluent Icons）当图标 | ⬜ 下一步 |
+| ③ | 滚轮事件投给控件 + `scroll_view` 扩展控件 + 最小可用的行列/网格布局容器 | ⬜ |
+| ④ | 数据控件：表格 `list_view` + 卡片网格 + 分段控件 + Toast + Spinner + 载入遮罩 | ⬜ |
+
+验收场是新的 `demo/dashboard.cpp`（目标 `algui_dashboard`）：每加一块能力就往里加一排断言，
+最终它应该看起来就像那个 V55 控制台（浅/深主题、Bento 网格、侧栏跟随、Toast、遮罩）。
+
+**参考物给我们的三条关键信息**（读过它的 README/源码，省得重新读）：
+1. 它的观感差异**主要来自排版分级**（雅黑 12~14 正文 / Bahnschrift 大数字 / Cascadia Mono 路径 /
+   Segoe Fluent Icons 当图标）—— 所以切片 ② 不是小事。
+2. 它为了窗口圆角 + 半透明阴影，整条画布都用了 premultiplied alpha → **ClearType 用不了**，
+   中文小字发虚（它的 README 第 27 条专门记了"换字体 + 最小字号提到 12"）。
+   AlGUI 走的是 **DWM 圆角 + 不透明画布**，所以文字是 ClearType 清晰的 —— 这是刻意选的路线。
+3. 它没有布局系统，靠一张 `g_lay` 登记表手算坐标（自己也吐槽"对话框改尺寸要重算所有控件"）。
+   AlGUI 同样是纯绝对定位，切片 ③ 的布局容器就是为了填这个坑。
 
 ---
 
@@ -72,6 +96,8 @@ algui_edit_box_test   exit 0   55 项断言（含真消息循环 + WM_CHAR 代�
 algui_controls_test   exit 0   47 项断言（第二批控件 + 指针捕获）
 algui_demo --selftest         exit 0
 algui_demo --window-selftest  exit 0   27/27 像素采样通过，脏区重绘 ~0.3 ms/帧
+algui_dashboard --selftest / --window-selftest  exit 0   （无边框窗体：窗口动作 + 四种 NCHITTEST 回答
+                                                + 屏幕实拍量"客户区撑满整窗 + DWM 圆角生效"）
 ```
 
 顺带把 `ALGUI_BUILD_DECL=OFF` 也编了一遍并跑通（`build\nodecl`，两种配置都无警告）：
@@ -220,6 +246,21 @@ XCGUI 是 80 个硬编码 setter）。
 * **像素采样点要取在"整像素都在形状内部"的位置** —— 取在笔画边缘上，测到的是抗锯齿混色
   （勾号第一次实得 #E6F1EC，不是 #FFFFFF）。
 
+### 3.7 无边框窗体（v0.9 ①，提交 `3d8d5c8`）
+
+配方与三个必须知道的点，都写在 `win32_platform.cpp` 的注释里，这里只列要点：
+
+* 样式 `WS_POPUP | WS_THICKFRAME | MIN/MAXBOX`；`WM_NCCALCSIZE` 返回 0 → 客户区撑满整窗；
+  `WM_NCHITTEST` 回答"边缘缩放 / 拖拽带 = HTCAPTION / 其余 HTCLIENT"。
+  **拖拽带由 core 给**（`alg_window_set_drag_band`，客户区坐标）—— 哪里能拖是应用说了算。
+* 最大化时客户区**直接取显示器工作区**（`MonitorFromWindow` + `rcWork`）：
+  WS_THICKFRAME 的窗口最大化时会比工作区大一圈，"减掉边框厚度"那笔账在 125% DPI 下会打架。
+* 创建后补一次 `SWP_FRAMECHANGED`：子类化在 `CreateWindowExW` **之后**才挂上，
+  不补这一次客户区还带着系统边框（946x606 vs 960x620，自检抓到的）。
+  它会在 `create_window` 内部**同步**发 WM_SIZE —— 这就是下面那个 core bug 的触发条件。
+* X11 对等：`_MOTIF_WM_HINTS` 去装饰；拖动有 WM 时走 `_NET_WM_MOVERESIZE`、
+  没有（Xvfb）时自己 `XMoveWindow`；最小化/最大化/置顶走 EWMH；关闭走 WM_DELETE_WINDOW。
+
 ---
 
 ## 4. 真 bug 日志（这一轮会话踩到的，都值得记）
@@ -284,7 +325,30 @@ XCGUI 是 80 个硬编码 setter）。
     最后用 `XQueryTree` 在 root 的子窗口里按尺寸认领自己那个窗口绕过去。要做 X11 互操作
     （IME 候选窗定位、WM 属性）得先把这个口子补成真 XID —— 已经写进 §7.2 与公共头注释。
 
-### v0.8（第二批控件这一轮）
+### v0.9（无边框窗体这一轮，提交 3d8d5c8）
+
+21. **建窗口期间不许建表面**（core，本轮最值钱的 bug）：平台在 `create_window` 里可能
+    **同步**回调 resize（Win32 补 SWP_FRAMECHANGED 就会发 WM_SIZE），而那一刻 core 的
+    `native_` **还没赋值**（它是 `create_window` 的返回值）→ `ensure_surface` 传 nullptr 进去，
+    建出来的是**离屏**表面，之后只会被 resize、永远不 present → **窗口一片空白**。
+    修法：`ensure_surface` 在 `native_ == nullptr` 时直接返回（尺寸已经记在 `client_` 里，
+    第一次 WM_PAINT 会用正确尺寸建窗口表面）。
+    排查路径值得记：先把 dashboard 换回有边框（正常）→ 再拿 algui_demo 加无边框（也是空白）
+    → 定位到 frameless 路径 → 去掉 SWP_FRAMECHANGED 就正常 → 回到 core 看 `native_`。
+22. **DXGI flip-model 表面的内容，GDI 读不到**：`BitBlt`/`PrintWindow(PW_RENDERFULLCONTENT)`
+    抓我们自己的窗口全是黑的（试过两种，都是黑）。要做"屏幕实拍"验证只能从**屏幕 DC** 抓，
+    而且得处理"窗口不一定在 (0,0)、不一定在最前"——最终做法是在客户区画一个**定位色块**，
+    在整屏抓图里自己找自己（找不到就如实跳过，不假装通过）。
+23. 抓屏的三个坑（前两个都真的抓到过东西）：`GetDC(NULL)` **只覆盖主显示器**（多屏要
+    `CreateDC("DISPLAY")`）；`ShowWindow` 不给前台权（窗口可能正被别的程序盖着，要
+    `SetForegroundWindow` + `SetWindowPos(HWND_TOP)`）；抓之前要 `DwmFlush` 等合成落地。
+24. 自绘标题栏的按钮**必须真的接上窗口动作**：第一版只是打印一行日志 —— "看得见、点不动"
+    正是那个 dashboard 项目记过的坑（`Ex_ObjHandleEvent` 漏注册）。现在三个按钮分别调
+    `alg_window_minimize / toggle_maximize / request_close`。
+
+### v0.8（第二批控件这一轮：18/19/20 三条）
+
+见提交 24bbfea 与 §3.6。
 
 18. **滑块把局部坐标与窗口坐标混着比**：点击换算用事件给的**控件内**坐标，轨道几何却是
     **窗口**坐标 —— 控件放在 (0,0) 时看不出问题，测试把它挪到 (10,300) 立刻错。
@@ -358,23 +422,41 @@ XCGUI 是 80 个硬编码 setter）。
 
 ## 7. 下一步（按优先级）
 
-### 7.1 编辑框的延伸（用户点名的能力已经能用）
+### 7.0 继续 v0.9 的四块（当前主线，见 §0.5）
+
+* **② 字体分级 + 省略号**（下一条就做这个）：ABI 补 `alg_widget_set_font_family/weight/italic`
+  与一个 `text-ellipsis` 样式属性（DWrite 侧用 `IDWriteTextLayout::SetTrimming`，
+  cairo/pango 侧用 `pango_layout_set_ellipsize`）；然后 dashboard 的标题栏按钮改用
+  **Segoe Fluent Icons**（`\xE921` 最小化 / `\xE922` 最大化 / `\xE8BB` 关闭），
+  大数字换 `Bahnschrift`、路径换 `Cascadia Mono` —— 这一条直接决定"像不像那个 demo"。
+  注意：字体族/字重进 `TextStyle` 后，**后端排版缓存键必须带上它们**
+  （D2D 的 `key` 里已经含 family/weight/size，pango 的 `style_key` 也要核对）。
+* **③ 滚轮 + 滚动 + 布局**：`EventKind::Wheel` 现在被 `Window::on_event` 的 default 丢掉
+  （后端已经在发）；先把它投给指针下的控件（`ALG_WE_WHEEL`），再做 `scroll_view` 扩展控件
+  （裁剪 + 偏移 + 可隐藏的细滚动条）与最小可用的 row/column/grid 布局容器。
+* **④ 数据控件**：`list_view`（表头 + 行悬浮/选中 + 单元格自绘 + 滚动）、卡片网格、
+  分段控件、Toast（堆叠 + 缓动 + 语义色 + 点击关闭）、Spinner、Overlay（遮罩 + 转圈）。
+  这些都能做成纯 extras —— 内核只需要 ③ 的滚轮与事件。
+
+### 7.1 编辑框的延伸
 
 * **选区 + 剪贴板 + 撤销**：选区是光标模型的自然扩展（`anchor` + `caret`），但要用到
   `Ctrl+C/V/X/A` —— 需要给注入钩子补 ctrl（事件里的 `info->ctrl` 已经有了），
   以及平台剪贴板（Win32 `Clipboard`、X11 `CLIPBOARD` selection）—— 后者是**后端能力**，
   该进 `Platform` 接口。
 * **多行 + 换行、`Enter` 提交回调、Tab 在编辑框内的语义**（现在放行给焦点导航）。
+* **X11 输入法（XIC）**：前置条件是 `alg_window_native_handle()` 在 X11 上给**真 XID**
+  （现在给的是后端内部对象指针）。光标矩形 `edit_paint` 里已经算出来了。
 
-### 7.3 其他
+### 7.2 其他
 
 * **再补几个控件**（都做扩展）：RadioButton 需要"组/同级"概念 —— 内核没有父子/同级查询，
-  靠 extras 里的全局表能凑合但会引发生命周期问题（引擎销毁、控件销毁都要记账），
-  更干净的做法是先把**通用的** `alg_widget_parent` / 同级枚举补进 ABI；NavButton、ListButton
-  是自绘就能做的；Tooltip 与 ComboBox 需要**弹出层**（窗口之上的窗口），那是新能力。
+  靠 extras 里的全局表能凑合但会引发生命周期问题；更干净的做法是先把**通用的**
+  `alg_widget_parent` / 同级枚举补进 ABI。Tooltip 与 ComboBox 需要**弹出层**。
 * **文档热重载**：机制只差"监视文件 mtime + `Document::reapply_styles`"。
-* **主题 = 变量表**：加一个 `load_variables()` 入口 + 示例（机制已就绪）。
-* **v0.9**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
+* **主题 = 变量表**：加一个 `load_variables()` 入口 + 示例（机制已就绪）；
+  dashboard 的浅/深两套主题正好用它演示。
+* **v0.10**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
 * 持续项：设备丢失恢复、UIA、多显示器 DPI、剪贴板与拖放、GDI 互操作呈现。
 
 ---
