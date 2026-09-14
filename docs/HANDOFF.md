@@ -69,8 +69,9 @@ algui_json_smoke      exit 0   23 项断言
 algui_decl_test       exit 0   44 项断言
 algui_document_test   exit 0   21 项断言
 algui_edit_box_test   exit 0   55 项断言（含真消息循环 + WM_CHAR 代理对那一段）
+algui_controls_test   exit 0   47 项断言（第二批控件 + 指针捕获）
 algui_demo --selftest         exit 0
-algui_demo --window-selftest  exit 0   20/20 像素采样通过，脏区重绘 ~0.3 ms/帧
+algui_demo --window-selftest  exit 0   27/27 像素采样通过，脏区重绘 ~0.3 ms/帧
 ```
 
 顺带把 `ALGUI_BUILD_DECL=OFF` 也编了一遍并跑通（`build\nodecl`，两种配置都无警告）：
@@ -79,23 +80,24 @@ algui_demo --window-selftest  exit 0   20/20 像素采样通过，脏区重绘 ~
 **Linux（用户服务器，Ubuntu 20.04 / GCC 9）**：由 `tools/dev/linux_build.sh` 一键跑完 —— 本轮实测
 
 ```
-五个测试全过（json / decl / document / edit_box；无头那次打印"X11 真按键路径：跳过"）
-无头自检 → algui_selftest.png；png_probe 11 项像素断言全过（含编辑框光标/聚焦边框/密码框底色）
-Xvfb 真实窗口：背景色 425,484 命中 + 6 个素材色（含编辑框密码框底色）→ X11_WINDOW_PAINTED_OK
+六个测试全过（json / decl / document / edit_box / controls；无头那次打印"X11 真按键路径：跳过"）
+无头自检 → algui_selftest.png；png_probe 16 项像素断言全过
+（含编辑框光标/聚焦边框/密码框底色 + 勾号多边形/开关滑块/滑块填充/进度条填充）
+Xvfb 真实窗口：背景色 500,185 命中 + 7 个素材色（含滑块与进度条填充）→ X11_WINDOW_PAINTED_OK
 Xvfb 下再跑 algui_edit_box_test：真 X11 按键（XSendEvent）→ 字符进焦点控件、Shift/空格/退格/Home 全对
 末行 LINUX_BUILD_DONE
 ```
 
-顺带在 Linux 侧抓到并修掉一个活了两个版本的 bug：**X11 上退出程序会崩在退出上**
-（`quit()` 发的 ClientMessage 没设 format → BadValue → Xlib 默认处理器终止进程）。详见 §4 第 16 条。
-
 **提交序列（本轮会话）**
 
 ```
+（v0.8 这一轮）
+24bbfea 第二批扩展控件：复选 / 开关 / 进度条 / 滑块 / 分组框（对齐 ExDUIR 同名控件）
+a485f3c 内核：画布补多边形图元 + 按下期间指针捕获 + 公开 ALG_WIDGET_CUSTOM
 （v0.7 这一轮）
 a337d42 编辑框（extras）+ 55 项断言测试 + demo 第六排 + 验证工具
 75f1122 内核：字符输入通路（TEXT_INPUT / FOCUS_IN / FOCUS_OUT）+ 编辑键与注入钩子
-（这两个是本轮的代码提交；文档提交就是本文档所在的那一个，哈希会随 amend 变，所以不写）
+（这两个是 v0.7 的代码提交；文档提交就是本文档所在的那一个，哈希会随 amend 变，所以不写）
 （v0.6 这一轮）
 72166d6 docs/HANDOFF.md：会话交接（现状 / 契约 / 真 bug 日志 / 环境命令 / 下一步）
 edea7b5 README：图像样式值 + 素材表 + demo 第五排（JSON+CSS）
@@ -195,6 +197,29 @@ XCGUI 是 80 个硬编码 setter）。
   password / readonly / max-length`（宏在 `algui_extras.h`，同时登记进了 `decl/apply.cpp` 的
   已知属性表 —— 否则写对的名字会被报成"不在已知表里"，警告变噪音就没人看了）。
 
+### 3.6 第二批扩展控件（v0.8）与它们落进内核的两个通用能力
+
+对着 ExDUIR 的 `Class_*.cpp` 抄了五个控件（复选/开关/进度条/滑块/分组框），
+对应关系与"抄了什么、改了什么"写在 README 第十二章。这里只记**内核那两处**，
+因为它们是"以后每个拖拽/形状类控件都要用"的东西：
+
+1. **`alg_canvas_fill_polygon`**（+ 公共 `alg_point`）：勾号/箭头/折线这类形状用矩形拼不出来。
+   D2D 走 `ID2D1PathGeometry::FillGeometry`（工厂在 `D2DBackend::factory()` 上），cairo 连点后 `fill`。
+   ABI 层逐点转换，**不** reinterpret_cast 赌布局。
+2. **指针捕获**（`Window::handle_pointer_move` 开头那段）：按下期间移动持续投给被按下的控件。
+   Win32 `SetCapture` 语义，滑块/分割条/颜色选择器这类拖拽控件的命门。
+   悬停与光标仍按"指针在哪"维护；指针下的控件 == 被捕获的那个时不重复投递。
+
+另外公共头补了 `ALG_WIDGET_CUSTOM`（`alg_widget_kind_of` 一直返回 3，但常量没公开）。
+
+三条实践（都是这轮被测试抓出来的，值得记住）：
+* **别把"控件内局部坐标"和"窗口坐标"混着算** —— 事件给的是局部坐标，
+  而按控件矩形算出来的几何是窗口坐标。控件不在 (0,0) 时这类 bug 才现形。
+* **动画的"目标值"要直接比逻辑状态，别缓存在绘制里** —— 把目标同步放在 PAINT 里，
+  "没绘制过就 tick"时动画根本启动不了；真窗口里恰好总是先绘制，所以很容易蒙混过关。
+* **像素采样点要取在"整像素都在形状内部"的位置** —— 取在笔画边缘上，测到的是抗锯齿混色
+  （勾号第一次实得 #E6F1EC，不是 #FFFFFF）。
+
 ---
 
 ## 4. 真 bug 日志（这一轮会话踩到的，都值得记）
@@ -258,6 +283,19 @@ XCGUI 是 80 个硬编码 setter）。
     HWND）。测试里要用真 XID 时踩到了（`X_SendEvent` 报 `BadWindow`，id 是 0x9d14b600 这种指针值），
     最后用 `XQueryTree` 在 root 的子窗口里按尺寸认领自己那个窗口绕过去。要做 X11 互操作
     （IME 候选窗定位、WM 属性）得先把这个口子补成真 XID —— 已经写进 §7.2 与公共头注释。
+
+### v0.8（第二批控件这一轮）
+
+18. **滑块把局部坐标与窗口坐标混着比**：点击换算用事件给的**控件内**坐标，轨道几何却是
+    **窗口**坐标 —— 控件放在 (0,0) 时看不出问题，测试把它挪到 (10,300) 立刻错。
+19. **开关的动画目标同步放在 PAINT 里**：于是"没绘制过就 tick"时动画启动不了
+    （真窗口总是先绘制再收帧，所以很容易蒙混过去）；改成 TICK 直接比逻辑值。
+20. 两条**自检脚本自己的坑**（不是库的问题，但同样费时间）：
+    * 用"一直按着某控件"去断言它的按下态颜色时，**别的注入一旦抬起鼠标就把它放开了**；
+      而鼠标按下又会把焦点给被按的控件 —— 所以"按下态 + 另一个控件有焦点"必须先按下、
+      再程序化聚焦，顺序反了后面那条断言就是假的（光标采样连续失败两次才发现）。
+    * 像素采样点取在形状**边缘**上会测到抗锯齿混色（勾号实得 #E6F1EC 而不是 #FFFFFF）——
+      取点要落在整像素都在形状内部的位置。
 
 ### 过程教训（工具/环境）
 
@@ -330,11 +368,13 @@ XCGUI 是 80 个硬编码 setter）。
 
 ### 7.3 其他
 
+* **再补几个控件**（都做扩展）：RadioButton 需要"组/同级"概念 —— 内核没有父子/同级查询，
+  靠 extras 里的全局表能凑合但会引发生命周期问题（引擎销毁、控件销毁都要记账），
+  更干净的做法是先把**通用的** `alg_widget_parent` / 同级枚举补进 ABI；NavButton、ListButton
+  是自绘就能做的；Tooltip 与 ComboBox 需要**弹出层**（窗口之上的窗口），那是新能力。
 * **文档热重载**：机制只差"监视文件 mtime + `Document::reapply_styles`"。
 * **主题 = 变量表**：加一个 `load_variables()` 入口 + 示例（机制已就绪）。
-* **继续补控件**（都做扩展，不改内核）：CheckButton / RadioButton / Switch / NavButton / ListButton /
-  多帧动画按钮 / Tooltip。
-* **v0.8**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
+* **v0.9**：`exdui_compat.h`（常用调用映射，不模拟索引属性语义）。
 * 持续项：设备丢失恢复、UIA、多显示器 DPI、剪贴板与拖放、GDI 互操作呈现。
 
 ---
@@ -353,8 +393,9 @@ cd F:\dui\AlGUI; cmd /c build.cmd Release
 .\build\Release\algui_decl_test.exe
 .\build\Release\algui_document_test.exe
 .\build\Release\algui_edit_box_test.exe                # 字符输入通路 + 编辑框（55 项）
+.\build\Release\algui_controls_test.exe                # 第二批控件 + 指针捕获（47 项）
 .\build\Release\algui_demo.exe --selftest
-.\build\Release\algui_demo.exe --window-selftest      # 20 采样 + 导出 algui_window_capture.bmp
+.\build\Release\algui_demo.exe --window-selftest      # 27 采样 + 导出 algui_window_capture.bmp
 python tools\dev\png_probe.py algui_selftest.png 九宫格角:330,210=DC4646 编辑框光标:40,594=FF5C5C
 python tools\dev\make_assets.py                       # 重新生成 assets/*.png（纯 stdlib）
 ```
@@ -393,10 +434,11 @@ python tools\dev\remote.py exec "rm -rf /root/algui && mkdir -p /root/algui && t
 | **声明式层**：为什么加命名样式属性、伪类槽、先算完再写、诊断表、样例 | §七（整章） |
 | ABI 设计规则（句柄表/不继承/宏与事件归一/扩展控件/命名不撞车） | §八 |
 | **字符输入通路 + 编辑框**（KeyDown/TextInput 分工、焦点事件、字符簇、掩码、限制） | §十一（整章） |
-| 验证矩阵（五个测试各断言什么） | §九 |
+| **第二批扩展控件**（逐个对照 ExDUIR：抄了什么、改了什么）+ 画布多边形 + 指针捕获 | §十二（整章） |
+| 验证矩阵（六个测试各断言什么） | §九 |
 | vendor 出处、授权、三处跨平台修复 | `third_party/krnln/README.md` |
 | 本轮会话的来龙去脉 | 本文档 |
 
-> 本轮（v0.7）两个平台都跑绿了：Windows 五个测试 + 两个 demo 自检，Linux 走
-> `tools/dev/linux_build.sh` 全流程（含 Xvfb 真窗口与真 X11 按键）。改完代码**两边都跑一遍**
-> 再写"已完成"——这轮 Linux 就是靠真跑一次才抓到"退出时崩在退出上"那个活了两个版本的 bug。
+> 本轮（v0.8）两个平台都跑绿了：Windows 六个测试 + 两个 demo 自检（27 采样），
+> Linux 走 `tools/dev/linux_build.sh` 全流程（六个测试 + 16 项 PNG 断言 + Xvfb 真窗口 + 真 X11 按键）。
+> 改完代码**两边都跑一遍**再写"已完成"。
