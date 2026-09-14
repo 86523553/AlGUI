@@ -184,6 +184,7 @@ public:
                                    bool horizontal) override;
     void  fill_ellipse(const RectF& r, Color c) override;
     void  fill_ellipse_gradient(const RectF& r, Color inner, Color outer) override;
+    void  fill_polygon(const PointF* points, int count, Color c) override;
     void  push_clip_rect(const RectF& r) override;
     void  push_clip_round_rect(const RectF& r, float radius) override;
     void  pop_clip() override;
@@ -404,6 +405,19 @@ void CairoSurface::fill_ellipse_gradient(const RectF& r, Color inner, Color oute
     cairo_pattern_destroy(pattern);
 }
 
+/// 填充多边形（勾号 / 箭头 / 刻度这类形状）：cairo 直接连点成路径再 fill
+void CairoSurface::fill_polygon(const PointF* points, int count, Color c) {
+    if (cr_ == nullptr || points == nullptr || count < 3) return;
+    apply_color(cr_, c);
+    cairo_new_path(cr_);
+    cairo_move_to(cr_, points[0].x, points[0].y);
+    for (int i = 1; i < count; ++i) {
+        cairo_line_to(cr_, points[i].x, points[i].y);
+    }
+    cairo_close_path(cr_);
+    cairo_fill(cr_);
+}
+
 void CairoSurface::push_clip_rect(const RectF& r) {
     if (cr_ == nullptr) return;
     cairo_save(cr_);
@@ -458,8 +472,7 @@ void CairoSurface::sync_text(const TextRun& run, float max_width) {
     text_key_ = key;
 }
 
-SizeF CairoSurface::measure_text(const TextRun& run, float max_width) {
-    sync_text(run, max_width);
+SizeF CairoSurface::measure_text(const TextRun& run, float max_width) {    sync_text(run, max_width);
     if (layout_ == nullptr) return SizeF{};
     int w = 0;
     int h = 0;

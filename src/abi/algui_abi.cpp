@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -569,6 +570,20 @@ void ALG_CALL alg_canvas_fill_ellipse_gradient(alg_canvas* canvas, const alg_rec
     if (alg::Canvas* c = as_canvas(canvas); c != nullptr && rect != nullptr) {
         c->fill_ellipse_gradient(to_rect(*rect), to_color(inner), to_color(outer));
     }
+}
+
+void ALG_CALL alg_canvas_fill_polygon(alg_canvas* canvas, const alg_point* points, int32_t count,
+                                      alg_color color) {
+    alg::Canvas* c = as_canvas(canvas);
+    if (c == nullptr || points == nullptr || count < 3) return;
+    // alg_point 与内部 PointF 字段一样，但**不**用 reinterpret_cast 赌布局：
+    // 逐点转一次。多边形点数很少（勾号 6 个点），这点开销不值得换一次别名风险。
+    std::vector<alg::PointF> converted;
+    converted.reserve(static_cast<size_t>(count));
+    for (int32_t i = 0; i < count; ++i) {
+        converted.push_back(alg::PointF{points[i].x, points[i].y});
+    }
+    c->fill_polygon(converted.data(), count, to_color(color));
 }
 
 void ALG_CALL alg_canvas_push_clip_rect(alg_canvas* canvas, const alg_rect* rect) {

@@ -184,10 +184,23 @@ void Window::handle_resize(int w, int h) {
 }
 
 // ---------------------------------------------------------------- 输入 ----
+/// 指针移动。两件事按固定顺序做：
+///   1. **捕获**：鼠标按下期间，被按下的那个控件持续收到 PointerMove —— 即使指针已经拖出它的
+///      矩形。这就是 Win32 `SetCapture` 的语义，滑块 / 分割条 / 颜色选择器这类"拖拽控件"
+///      非它不可（ExDUIR 的对象级拖拽也是靠它）。没有它，拖动时指针一离开控件轨道就断线。
+///   2. 悬停状态维护：高亮与光标依旧按"指针**在哪**"算，与捕获互不干扰。
 void Window::handle_pointer_move(float x, float y, bool leaving) {
     if (!root_) return;
     // 用 hit_test_any：非交互控件也要收到 Move/Leave（ExDUIR 也是投递给鼠标下的对象）
     Widget* target = leaving ? nullptr : root_->hit_test_any(x, y);
+
+    if (pressed_ != nullptr && !leaving) {
+        WidgetEventInfo info;
+        info.kind = WidgetEventKind::PointerMove;
+        info.x = x - pressed_->bounds().x;
+        info.y = y - pressed_->bounds().y;
+        pressed_->on_widget_event(info);
+    }
 
     if (hover_ != nullptr && hover_ != target) {
         WidgetEventInfo info;
@@ -196,7 +209,8 @@ void Window::handle_pointer_move(float x, float y, bool leaving) {
     }
 
     if (target == hover_) {
-        if (target != nullptr) {
+        // 指针下的控件就是刚拿到捕获的那个：上面已经投过一次，别投两遍
+        if (target != nullptr && target != pressed_) {
             WidgetEventInfo info;
             info.kind = WidgetEventKind::PointerMove;
             info.x = x - target->bounds().x;

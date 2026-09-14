@@ -136,6 +136,7 @@ public:
                                    bool horizontal) override;
     void  fill_ellipse(const RectF& r, Color c) override;
     void  fill_ellipse_gradient(const RectF& r, Color inner, Color outer) override;
+    void  fill_polygon(const PointF* points, int count, Color c) override;
     void  push_clip_rect(const RectF& r) override;
     void  push_clip_round_rect(const RectF& r, float radius) override;
     void  pop_clip() override;
@@ -783,6 +784,28 @@ void D2DSurface::fill_ellipse(const RectF& r, Color c) {
     const D2D1_ELLIPSE ellipse = D2D1::Ellipse(
         D2D1::Point2F(r.x + r.w * 0.5f, r.y + r.h * 0.5f), r.w * 0.5f, r.h * 0.5f);
     ctx_->FillEllipse(ellipse, brush_.Get());
+}
+
+/// 填充多边形：D2D 的 FillGeometry 需要一个几何对象，所以过一遍工厂建路径。
+/// （和圆角裁剪那条路一样，工厂在 D2DBackend 上，这里只是借用。）
+void D2DSurface::fill_polygon(const PointF* points, int count, Color c) {
+    if (ctx_ == nullptr || points == nullptr || count < 3 || !set_brush(c)) return;
+    ID2D1Factory1* factory = backend_.factory();
+    if (factory == nullptr) return;
+
+    ComPtr<ID2D1PathGeometry> geometry;
+    if (FAILED(factory->CreatePathGeometry(&geometry))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geometry->Open(&sink))) return;
+
+    sink->BeginFigure(D2D1::Point2F(points[0].x, points[0].y), D2D1_FIGURE_BEGIN_FILLED);
+    for (int i = 1; i < count; ++i) {
+        sink->AddLine(D2D1::Point2F(points[i].x, points[i].y));
+    }
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    if (FAILED(sink->Close())) return;
+
+    ctx_->FillGeometry(geometry.Get(), brush_.Get());
 }
 
 /// 圆角裁剪：用圆形几何做图层遮罩（D2D 的 PushAxisAlignedClip 只能裁矩形）

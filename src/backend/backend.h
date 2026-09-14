@@ -55,6 +55,8 @@ public:
     virtual void fill_ellipse(const RectF& r, Color c) = 0;
     /// 椭圆径向渐变填充（内圈 inner → 外圈 outer），用于软边涟漪 / 发光
     virtual void fill_ellipse_gradient(const RectF& r, Color inner, Color outer) = 0;
+    /// 填充多边形（控制点自绘的形状：勾号 / 箭头 / 折线 / 刻度）
+    virtual void fill_polygon(const PointF* points, int count, Color c) = 0;
 
     /// 裁剪栈：把后续绘制限制在矩形 / 圆角矩形内。必须成对调用
     virtual void push_clip_rect(const RectF& r) = 0;

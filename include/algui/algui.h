@@ -46,12 +46,16 @@ typedef struct alg_widget alg_widget;
 /* ---- 基础类型 ---------------------------------------------------------- */
 typedef struct alg_rect  { float x, y, w, h; } alg_rect;
 typedef struct alg_size  { float w, h; } alg_size;
+typedef struct alg_point { float x, y; } alg_point;
 typedef struct alg_color { uint8_t r, g, b, a; } alg_color;   /* RGBA，非预乘 */
 
 typedef enum alg_widget_kind {
     ALG_WIDGET_CONTAINER = 0,
     ALG_WIDGET_LABEL     = 1,
-    ALG_WIDGET_BUTTON    = 2
+    ALG_WIDGET_BUTTON    = 2,
+    /* 扩展控件类的实例（alg_widget_create_ex 建的）。kind 一直就返回 3，
+       只是这个常量原先没在公共头里 —— 调用方要判断"这是不是扩展控件"只能写裸数字。 */
+    ALG_WIDGET_CUSTOM    = 3
 } alg_widget_kind;
 
 typedef enum alg_halign { ALG_ALIGN_LEFT = 0, ALG_ALIGN_CENTER = 1, ALG_ALIGN_RIGHT = 2 } alg_halign;
@@ -229,6 +233,12 @@ ALG_API void ALG_CALL alg_canvas_fill_ellipse(alg_canvas* canvas, const alg_rect
 /* 径向渐变椭圆：内圈 inner → 外圈 outer（软边涟漪 / 发光效果） */
 ALG_API void ALG_CALL alg_canvas_fill_ellipse_gradient(alg_canvas* canvas, const alg_rect* rect,
                                                        alg_color inner, alg_color outer);
+/* 填充多边形（自相交/凹多边形按后端各自的填充规则处理；count < 3 时什么都不做）。
+   为什么画布要有它：勾号、箭头、下划线、刻度、折线这些**形状**用矩形拼不出来。
+   ExDUIR 的 canvas 有 drawline/fillpolygon/drawpath 一整套；这里先补最小的一块 ——
+   一个填充多边形就够画勾号（三点的折角）与箭头，而且两个后端都只要几行。 */
+ALG_API void ALG_CALL alg_canvas_fill_polygon(alg_canvas* canvas, const alg_point* points,
+                                              int32_t count, alg_color color);
 /* 裁剪栈：成对使用（涟漪等效果必须裁到圆角内，否则溢出边界） */
 ALG_API void ALG_CALL alg_canvas_push_clip_rect(alg_canvas* canvas, const alg_rect* rect);
 ALG_API void ALG_CALL alg_canvas_push_clip_round_rect(alg_canvas* canvas, const alg_rect* rect, float radius);

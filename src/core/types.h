@@ -25,6 +25,9 @@ inline Color scale_rgb(Color c, float factor) noexcept {
 
 struct SizeF { float w = 0.0f, h = 0.0f; };
 
+/// 一个点（自绘形状用：多边形/勾号/箭头）。与公共 ABI 的 alg_point 逐字段对应。
+struct PointF { float x = 0.0f, y = 0.0f; };
+
 /// 文本对齐方式属于 core 概念（控件属性），所以放在这里而不是后端头里 ——
 /// 否则 core 的 widget.h 就不得不 include backend.h，分层立刻破掉
 enum class HAlign { Left, Center, Right };
