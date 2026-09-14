@@ -96,6 +96,14 @@ public:
     /// 深度优先收集可聚焦控件（Tab 导航用）
     void collect_focusable(std::vector<Widget*>& out);
 
+    /// **延后销毁**：在事件回调里销毁自己（或别的控件）时只能这么干 ——
+    /// 直接在回调里删会把正在遍历 `children_` 的那一层迭代器弄坏（toast 到点自毁就是这么翻车的）。
+    /// 标记之后由 Window 在一轮事件/一帧结束、遍历都退出之后再真正析构。
+    void request_destroy() noexcept { destroy_pending_ = true; }
+    bool destroy_pending() const noexcept { return destroy_pending_; }
+    /// 摘下所有"申请了销毁"的后代（深度优先；返回摘下来的个数）。由 Window 在安全点调用
+    int32_t take_destroy_pending(std::vector<std::unique_ptr<Widget>>& out);
+
     /// 把自己的孩子裁在自己的矩形内（滚动区 / 圆角卡片用）。
     /// 默认关闭：子控件画到父矩形外面是常见且有用的（label 溢出、阴影），所以做成 opt-in
     void set_clip_children(bool clip) noexcept { clip_children_ = clip; }
@@ -170,6 +178,7 @@ protected:
     bool   focused_ = false;
     bool   focus_visible_ = false;
     bool   clip_children_ = false;   ///< 把孩子裁在自己的矩形内（滚动区/圆角卡）
+    bool   destroy_pending_ = false; ///< 申请了延后销毁（见 request_destroy）
     Cursor cursor_ = Cursor::Arrow;
     StyleValues style_values_{};
 

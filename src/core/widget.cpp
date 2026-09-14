@@ -71,6 +71,26 @@ void Widget::collect_focusable(std::vector<Widget*>& out) {
     for (auto& ch : children_) ch->collect_focusable(out);
 }
 
+/// 把"申请了延后销毁"的后代摘下来（深度优先，先摘子孙再摘自己）。
+/// 只在安全点调用：这时没有任何地方正拿着 children_ 的迭代器。
+int32_t Widget::take_destroy_pending(std::vector<std::unique_ptr<Widget>>& out) {
+    int32_t taken = 0;
+    for (size_t i = 0; i < children_.size();) {
+        Widget* child = children_[i].get();
+        taken += child->take_destroy_pending(out);      // 先把它的子孙摘掉
+        if (children_[i]->destroy_pending_) {
+            std::unique_ptr<Widget> owned = std::move(children_[i]);
+            children_.erase(children_.begin() + static_cast<ptrdiff_t>(i));
+            owned->parent_ = nullptr;
+            out.push_back(std::move(owned));
+            ++taken;
+            continue;                                        // 位置 i 已经是下一个孩子
+        }
+        ++i;
+    }
+    return taken;
+}
+
 void Widget::paint_tree(Canvas& c, const RectF* clip) {
     if (!visible_) return;
     if (clip != nullptr && !intersects(bounds_, *clip)) return;   // 脏矩形剔除

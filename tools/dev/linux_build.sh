@@ -33,6 +33,15 @@ echo "=== 第二批扩展控件断言（复选 / 开关 / 进度条 / 滑块 / �
 echo "=== 排版分级断言（字族/字重/字号/省略号；判据是测量宽度） ==="
 "$BUILD_DIR/algui_typography_test"
 
+echo "=== 滚轮/滚动区/布局容器断言（含滚轮沿父链上浮、网格列宽、fill-parent） ==="
+"$BUILD_DIR/algui_layout_test"
+
+echo "=== 列表视图断言（自绘表格：命中/悬停/滚动/键盘 + 列几何） ==="
+"$BUILD_DIR/algui_list_view_test"
+
+echo "=== 动画小组件断言（转圈 / 浮动提示 / 遮罩 / 分段控件） ==="
+"$BUILD_DIR/algui_feedback_test"
+
 echo "=== dashboard 示例自检（无边框窗体 + 自绘标题栏，离屏渲染） ==="
 "$BUILD_DIR/algui_dashboard" --selftest
 

@@ -378,11 +378,16 @@ alg_widget* ALG_CALL alg_button_create(alg_widget* parent, const alg_rect* rect,
 void ALG_CALL alg_widget_destroy(alg_widget* widget) {
     alg::Widget* w = as_widget(widget);
     if (w == nullptr) return;
-    // 被销毁的控件如果正拿着焦点，先把焦点摘掉：窗口里的 focus_ 是裸指针，
-    // 留着它就是下一帧的 use-after-free（控件自己收到 FocusOut，也才有机会收尾）。
-    if (alg::Window* win = w->window(); win != nullptr && win->focused() == w) {
-        win->set_focus(nullptr);
+    alg::Window* win = w->window();
+    // 事件投递期间（控件在自己的回调里销毁自己）**不能立刻析构**：
+    // 那一刻上层正在遍历 children_，删掉就把迭代器弄坏了 —— 交给窗口在安全点收尾。
+    if (win != nullptr && w->parent() != nullptr && win->in_delivery()) {
+        w->request_destroy();
+        return;
     }
+    // 被销毁的控件如果正拿着焦点/悬停/按下，先把窗口里的裸指针摘掉：
+    // 留着它就是下一次投递时的 use-after-free（控件自己收到 FocusOut，也才有机会收尾）。
+    if (win != nullptr) win->forget_widget(w);
     if (auto owned = w->detach_from_parent()) {
         owned.reset();          // 析构 → 从引擎注册表注销
     } else {

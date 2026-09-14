@@ -388,9 +388,42 @@ void Window::handle_text_input(const char* text_utf8) {
     focus_->on_widget_event(info);
 }
 
+/// 进入/离开一次"事件投递"。为什么要计数而不是布尔：投递会嵌套
+/// （比如 PointerUp → activate → 回调里又注入事件、Tick 里 repaint 又派发事件）。
+void Window::begin_delivery() { ++delivery_depth_; }
+
+void Window::end_delivery() {
+    if (delivery_depth_ > 0) --delivery_depth_;
+    if (delivery_depth_ == 0) sweep_destroyed();
+}
+
+/// 控件被销毁时把它从窗口的"裸指针登记处"清掉。
+/// 这三个指针（悬停/按下/焦点）都是裸指针 —— 不清掉就是下一次投递时的 use-after-free
+/// （这是"在自己的事件处理里销毁自己"必然要面对的问题，ExDUIR 那边靠 posted message 绕开）。
+void Window::forget_widget(Widget* w) noexcept {
+    if (focus_ == w) set_focus(nullptr);
+    if (hover_ == w) hover_ = nullptr;
+    if (pressed_ == w) pressed_ = nullptr;
+}
+
+/// 在安全点真正析构"申请了延后销毁"的控件。
+/// 为什么需要它：控件在**自己的事件回调里**销毁自己是常见需求（浮动提示到点自毁、
+/// 点击后关掉自己），但那一刻上层正在遍历 `children_` —— 直接删就把迭代器弄坏了。
+/// 所以一轮投递走完、遍历都退出之后，这里统一摘下来析构。
+void Window::sweep_destroyed() {
+    if (root_ == nullptr) return;
+    std::vector<std::unique_ptr<Widget>> doomed;
+    root_->take_destroy_pending(doomed);
+    if (doomed.empty()) return;
+    for (const auto& w : doomed) forget_widget(w.get());   // 先摘裸指针，再析构
+    doomed.clear();                                        // 析构 → 从引擎注册表注销
+    invalidate();
+}
+
 // ---------------------------------------------------------------- 动画 ----
 void Window::advance_animation(float dt_ms) {
     if (root_ == nullptr) return;
+    begin_delivery();
     RectF dirty{};
     const bool more = root_->tick_tree(dt_ms, &dirty);
     if (!empty(dirty)) repaint_region(dirty);   // 同步重绘脏区（无头模式也走这条）
@@ -399,10 +432,12 @@ void Window::advance_animation(float dt_ms) {
     } else {
         cancel_frame();
     }
+    end_delivery();                             // 帧内申请销毁的控件（比如提示到点自毁）在这里落地
 }
 
 // ---------------------------------------------------------------- 事件入口 ----
 void Window::on_event(const Event& ev) {
+    begin_delivery();
     switch (ev.kind) {
         case EventKind::Paint:        handle_paint(ev); break;
         case EventKind::Resize:       handle_resize(ev.width, ev.height); break;
@@ -417,32 +452,41 @@ void Window::on_event(const Event& ev) {
         case EventKind::Close:        engine_.quit(); break;
         default:                      break;      // Focus / DPI：v0.3 再接
     }
+    end_delivery();
 }
 
 // ---------------------------------------------------------------- 测试钩子 ----
 void Window::inject_mouse(int evt, float x, float y) {
+    begin_delivery();
     switch (evt) {
         case 0: handle_pointer_move(x, y, false); break;
         case 1: handle_pointer_down(x, y); break;
         case 2: handle_pointer_up(x, y); break;
         default: break;
     }
+    end_delivery();
 }
 
 void Window::inject_key(Key key, bool shift) {
+    begin_delivery();
     handle_key_down(key, shift);
+    end_delivery();
 }
 
 void Window::inject_text(const char* text_utf8) {
+    begin_delivery();
     handle_text_input(text_utf8);
+    end_delivery();
 }
 
 void Window::inject_tick(float dt_ms) {
-    advance_animation(dt_ms);
+    advance_animation(dt_ms);        // 里面自己管投递计数
 }
 
 void Window::inject_wheel(float x, float y, float notches) {
+    begin_delivery();
     handle_wheel(x, y, notches);
+    end_delivery();
 }
 
 // ---------------------------------------------------------------- 离屏 ----

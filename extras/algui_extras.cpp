@@ -1737,6 +1737,734 @@ int32_t ALG_CALL scroll_view_proc(alg_widget* self, int32_t event,
     }
 }
 
+// ===========================================================================
+//  第四批：列表视图（algui.list_view）—— 自绘的表格
+//
+//  设计选择：**整张表就是一个控件，行不是控件**。
+//  两条理由（都是 ExDUIR/XCGUI 那套"每行一个 item 对象"的对照）：
+//    * 一千行 = 一千个控件：句柄表、命中测试、绘制遍历全都跟着长；而表格的命中
+//      本来就是"算一下第几行"，不需要每个行对象自己参与命中。
+//    * 悬停/选中的高亮必须**跟住整行**：行要是由"行容器 + 若干 label"拼出来的，
+//      鼠标在文字上时命中的是 label，行自己根本收不到 hover（引擎的 hover 只给最深的那个控件）。
+//  于是这里采用 XCGUI 那种"自绘 + 行模型"的路子：文本、列、选中、滚动全在这一个控件里，
+//  绘制时按列宽画字。代价说清楚：单元格里放不了别的控件（要的话得有"子控件单元格"模式）。
+//
+//  行数据（列宽、单元格文本、颜色）是控件私有状态 —— 但**颜色只放在这里一份**（见下面 setter），
+//  而行的底色/斑马纹/文字色这些"整表统一"的东西仍然走命名样式属性。
+// ===========================================================================
+struct ListViewState {
+    uint32_t magic;
+    std::vector<std::string> cells;        ///< 行主序：row * columns + col
+    std::vector<std::string> header;       ///< 列标题（行号 -1；行数据从 0 开始）
+    std::vector<alg_color>   cell_colors;  ///< 同上；a == 0 表示"用默认文字色"
+    std::vector<float>       widths;       ///< > 0 固定像素；<= 0 弹性（平分剩余宽度）
+    std::vector<int32_t>     aligns;       ///< 每列水平对齐（alg_halign）
+    int32_t  columns;
+    int32_t  rows;
+    int32_t  selected;                     ///< -1 = 没选
+    int32_t  hover;                        ///< -1 = 没有
+    float    offset;                       ///< 滚动偏移（列表自己画行，所以只影响绘制）
+    float    content_h;
+    int32_t  dragging;                     ///< 在拖滚动条
+    float    drag_origin_y;
+    float    drag_origin_offset;
+    int32_t  activations;                  ///< 自检用：选中变化次数
+    algui_list_select_fn on_select;
+    void*    select_user;
+};
+
+constexpr uint32_t kListMagic = 0x4C495354u;   // 'LIST'
+constexpr int32_t  kMaxListColumns = 16;
+/// 表格的默认用色（都可以被同名样式属性覆盖）：斑马纹/悬停/选中/表头文字/正文
+constexpr alg_color kListHover  {0, 0, 0, 0};        ///< 默认不画悬停底色（用属性开）
+constexpr alg_color kListSelect {238, 238, 252, 255};
+constexpr alg_color kListHeaderText {138, 147, 163, 255};
+constexpr alg_color kListText   {23, 26, 33, 255};
+
+/// 每一列的左边界与宽度：固定列拿自己那份，弹性列平分剩下的（列间距靠 cell-pad 内缩）
+void list_column_geometry(const ListViewState& state, const alg_rect& body, float pad,
+                          std::vector<alg_rect>& out) {
+    out.clear();
+    const int32_t n = state.columns > 0 ? state.columns : 0;
+    float fixed = 0.0f;
+    int32_t flex = 0;
+    for (int32_t i = 0; i < n; ++i) {
+        const float w = i < static_cast<int32_t>(state.widths.size()) ? state.widths[static_cast<size_t>(i)] : 0.0f;
+        if (w > 0.0f) fixed += w;
+        else ++flex;
+    }
+    const float usable = body.w - pad * 2.0f;
+    const float each = flex > 0 ? (usable - fixed) / static_cast<float>(flex) : 0.0f;
+    float x = body.x + pad;
+    for (int32_t i = 0; i < n; ++i) {
+        const float w = i < static_cast<int32_t>(state.widths.size()) ? state.widths[static_cast<size_t>(i)] : 0.0f;
+        const float cw = w > 0.0f ? w : (each > 0.0f ? each : 0.0f);
+        out.push_back(alg_rect{x, body.y, cw, body.h});
+        x += cw;
+    }
+}
+
+const std::string& list_cell(const ListViewState& state, int32_t row, int32_t col) {
+    static const std::string kEmpty;
+    const size_t index = static_cast<size_t>(row) * static_cast<size_t>(state.columns) +
+                         static_cast<size_t>(col);
+    if (index >= state.cells.size()) return kEmpty;
+    return state.cells[index];
+}
+
+float list_row_height(alg_widget* self) { return style_num(self, ALGUI_STYLE_LIST_ROW_HEIGHT, 36.0f); }
+float list_header_height(alg_widget* self) {
+    return style_num(self, ALGUI_STYLE_LIST_HEADER_HEIGHT, 32.0f);
+}
+
+/// 表头高度（0 = 不画表头）
+float list_body_top(alg_widget* self, const alg_rect& body) {
+    return body.y + list_header_height(self);
+}
+
+/// 内容高度 = 行数 × 行高；视口 = 表头以下的部分
+float list_viewport_h(alg_widget* self, const alg_rect& body) {
+    return body.h - list_header_height(self);
+}
+
+void list_clamp(alg_widget* self, ListViewState& state, const alg_rect& body) {
+    const float row_h = list_row_height(self);
+    state.content_h = static_cast<float>(state.rows) * row_h;
+    const float view_h = list_viewport_h(self, body);
+    const float max_offset = state.content_h > view_h ? state.content_h - view_h : 0.0f;
+    state.offset = clamp_float(state.offset, 0.0f, max_offset);
+}
+
+/// 指针局部坐标 → 行号（不在行上返回 -1）。
+/// 注意：`x`/`y` 是**控件内局部坐标**，所以这里只能用高度（body.h / 表头高）比，
+/// 不能拿局部 y 去跟 body.y（窗口坐标）比 —— 控件不在原点时那样算会整整偏掉一截。
+int32_t list_row_at(alg_widget* self, const ListViewState& state, const alg_rect& body, float x,
+                    float y) {
+    (void)x;
+    const float top = list_header_height(self);          // 局部：表头占的高度
+    if (y < top) return -1;                              // 在表头上
+    const float row_h = list_row_height(self);
+    if (row_h <= 0.0f) return -1;
+    const int32_t index = static_cast<int32_t>((y - top + state.offset) / row_h);
+    return (index >= 0 && index < state.rows) ? index : -1;
+}
+
+void list_notify_select(alg_widget* self, ListViewState& state, int32_t index) {
+    if (index < 0 || index >= state.rows) return;
+    if (state.selected == index) return;
+    state.selected = index;
+    ++state.activations;
+    alg_widget_invalidate(self);
+    if (state.on_select != nullptr) state.on_select(self, index, state.select_user);
+}
+
+/// 把某一行滚进可视区（bring-into-view）
+int32_t list_scroll_to_row(alg_widget* self, ListViewState& state, int32_t index) {
+    const alg_rect body = alg_widget_get_bounds(self);
+    const float row_h = list_row_height(self);
+    const float view_h = list_viewport_h(self, body);
+    const float top = static_cast<float>(index) * row_h;
+    const float bottom = top + row_h;
+    const float before = state.offset;
+    if (top < state.offset) {
+        state.offset = top;
+    } else if (bottom > state.offset + view_h) {
+        state.offset = bottom - view_h;
+    }
+    list_clamp(self, state, body);
+    if (state.offset != before) alg_widget_invalidate(self);
+    return state.offset != before ? 1 : 0;
+}
+
+int32_t ALG_CALL list_view_proc(alg_widget* self, int32_t event,
+                                const alg_widget_event_info* info, void* /*user*/) {
+    auto* raw = alg_widget_user_data(self);
+    if (raw == nullptr) return 0;
+
+    if (event == ALG_WE_INIT) {
+        // user_data 是零初始化原始内存：带 vector/string 的状态必须 placement new
+        // （魔数校验只读头 4 字节，所以这条不影响 state_of）
+        auto* fresh = new (raw) ListViewState();
+        fresh->magic = kListMagic;
+        fresh->columns = 0;
+        fresh->rows = 0;
+        fresh->selected = -1;
+        fresh->hover = -1;
+        fresh->offset = 0.0f;
+        fresh->content_h = 0.0f;
+        fresh->dragging = 0;
+        fresh->activations = 0;
+        fresh->on_select = nullptr;
+        fresh->select_user = nullptr;
+        return 1;
+    }
+
+    auto* state = static_cast<ListViewState*>(raw);
+    if (event == ALG_WE_DESTROY) {
+        if (state->magic == kListMagic) state->~ListViewState();
+        return 0;
+    }
+    if (state->magic != kListMagic) return 0;
+
+    switch (event) {
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+            const alg_rect body = alg_widget_get_bounds(self);
+            list_clamp(self, *state, body);
+
+            const float row_h = list_row_height(self);
+            const float header_h = list_header_height(self);
+            const float pad = style_num(self, ALGUI_STYLE_LIST_CELL_PAD, 12.0f);
+            const int32_t slot = alg_widget_get_state(self);
+            const int32_t index = (slot >= 0 && slot < ALG_STATE_COUNT) ? slot : ALG_STATE_NORMAL;
+
+            std::vector<alg_rect> cols;
+            list_column_geometry(*state, body, pad, cols);
+
+            const alg_color base_text = alg_widget_style_color(
+                self, ALGUI_STYLE_LIST_TEXT_COLOR,
+                alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR, kListText, index), index);
+            const alg_color header_text = alg_widget_style_color(
+                self, ALGUI_STYLE_LIST_HEADER_TEXT_COLOR, kListHeaderText, index);
+            const alg_color header_bg = alg_widget_style_color(self, ALGUI_STYLE_LIST_HEADER_COLOR,
+                                                              alg_color{0, 0, 0, 0}, index);
+            const alg_color stripe = alg_widget_style_color(self, ALGUI_STYLE_LIST_STRIPE,
+                                                           alg_color{0, 0, 0, 0}, index);
+            const alg_color hover_c = alg_widget_style_color(self, ALGUI_STYLE_LIST_HOVER_COLOR,
+                                                            kListHover, index);
+            const alg_color select_c = alg_widget_style_color(self, ALGUI_STYLE_LIST_SELECT_COLOR,
+                                                             kListSelect, index);
+            const alg_color line = alg_widget_style_color(self, ALGUI_STYLE_LIST_LINE_COLOR,
+                                                         alg_color{0, 0, 0, 0}, index);
+
+            // 行区域：先从表头下面开始裁 —— 行滚上去的时候不许画到表头上
+            const alg_rect view{body.x, list_body_top(self, body), body.w,
+                                list_viewport_h(self, body)};
+            if (view.h > 0.0f) {
+                alg_canvas_push_clip_rect(canvas, &view);
+                const int32_t first = row_h > 0.0f ? static_cast<int32_t>(state->offset / row_h) : 0;
+                const int32_t last = row_h > 0.0f
+                                         ? static_cast<int32_t>((state->offset + view.h) / row_h) + 1
+                                         : -1;
+                for (int32_t r = first; r <= last && r < state->rows; ++r) {
+                    if (r < 0) continue;
+                    const float y = view.y + static_cast<float>(r) * row_h - state->offset;
+                    const alg_rect row_rect{body.x, y, body.w, row_h};
+                    // 三档底色：选中 > 悬停 > 斑马纹 > 透明
+                    alg_color bg = alg_color{0, 0, 0, 0};
+                    if (r == state->selected) {
+                        bg = select_c;
+                    } else if (r == state->hover) {
+                        bg = hover_c;
+                    } else if ((r % 2) == 1) {
+                        bg = stripe;
+                    }
+                    if (bg.a > 0) alg_canvas_fill_rect(canvas, &row_rect, bg);
+
+                    for (int32_t c = 0; c < state->columns && c < static_cast<int32_t>(cols.size()); ++c) {
+                        const alg_rect cell{cols[static_cast<size_t>(c)].x, y,
+                                            cols[static_cast<size_t>(c)].w - pad, row_h};
+                        const size_t ci = static_cast<size_t>(r) * static_cast<size_t>(state->columns) +
+                                          static_cast<size_t>(c);
+                        const alg_color own = ci < state->cell_colors.size()
+                                                  ? state->cell_colors[ci]
+                                                  : alg_color{0, 0, 0, 0};
+                        const alg_halign h = static_cast<alg_halign>(
+                            c < static_cast<int32_t>(state->aligns.size())
+                                ? state->aligns[static_cast<size_t>(c)]
+                                : static_cast<int32_t>(ALG_ALIGN_LEFT));
+                        alg_canvas_draw_text(canvas, self, list_cell(*state, r, c).c_str(), &cell,
+                                             own.a > 0 ? own : base_text, h, ALG_VALIGN_MIDDLE);
+                    }
+                    if (line.a > 0) {
+                        const alg_rect sep{body.x, y + row_h - 1.0f, body.w, 1.0f};
+                        alg_canvas_fill_rect(canvas, &sep, line);
+                    }
+                }
+                alg_canvas_pop_clip(canvas);
+            }
+
+            // 表头最后画：它永远盖在行上面（列标题也在这里）
+            if (header_h > 0.0f) {
+                const alg_rect head{body.x, body.y, body.w, header_h};
+                if (header_bg.a > 0) alg_canvas_fill_rect(canvas, &head, header_bg);
+                for (int32_t c = 0; c < state->columns && c < static_cast<int32_t>(cols.size()); ++c) {
+                    const alg_rect cell{cols[static_cast<size_t>(c)].x, body.y,
+                                        cols[static_cast<size_t>(c)].w - pad, header_h};
+                    const std::string& title =
+                        c < static_cast<int32_t>(state->header.size())
+                            ? state->header[static_cast<size_t>(c)]
+                            : std::string();
+                    const alg_halign h = static_cast<alg_halign>(
+                        c < static_cast<int32_t>(state->aligns.size())
+                            ? state->aligns[static_cast<size_t>(c)]
+                            : static_cast<int32_t>(ALG_ALIGN_LEFT));
+                    alg_canvas_draw_text(canvas, self, title.c_str(), &cell, header_text, h,
+                                         ALG_VALIGN_MIDDLE);
+                }
+                if (line.a > 0) {
+                    const alg_rect sep{body.x, body.y + header_h - 1.0f, body.w, 1.0f};
+                    alg_canvas_fill_rect(canvas, &sep, line);
+                }
+            }
+
+            // 细滚动条（与滚动区同一套观感与属性名）
+            const float bar_w = style_num(self, ALGUI_STYLE_SCROLLBAR_WIDTH, 4.0f);
+            const float view_h = list_viewport_h(self, body);
+            if (bar_w > 0.0f && state->content_h > view_h && view_h > 0.0f) {
+                const float thumb_h = view_h * (view_h / state->content_h);
+                const float max_offset = state->content_h - view_h;
+                const float t = max_offset > 0.0f ? state->offset / max_offset : 0.0f;
+                const float thumb_y = view.y + t * (view_h - thumb_h);
+                const alg_color color = alg_widget_style_color(self, ALGUI_STYLE_SCROLLBAR_COLOR,
+                                                              kScrollBar, ALG_STYLE_ANY_STATE);
+                alg_rect thumb{body.x + body.w - bar_w - 3.0f, thumb_y, bar_w,
+                               thumb_h > 24.0f ? thumb_h : 24.0f};
+                alg_canvas_fill_round_rect(canvas, &thumb, bar_w * 0.5f, color);
+            }
+            return 1;
+        }
+
+        case ALG_WE_POINTER_MOVE: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            if (state->dragging) {
+                const float ratio = state->content_h > 0.0f ? body.h / state->content_h : 1.0f;
+                state->offset = state->drag_origin_offset +
+                                (info->y - state->drag_origin_y) / (ratio > 0.01f ? ratio : 0.01f);
+                list_clamp(self, *state, body);
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            const int32_t row = list_row_at(self, *state, body, info->x, info->y);
+            if (row != state->hover) {
+                state->hover = row;
+                alg_widget_invalidate(self);
+            }
+            return 1;
+        }
+
+        case ALG_WE_POINTER_LEAVE:
+            if (state->hover != -1) {
+                state->hover = -1;
+                alg_widget_invalidate(self);
+            }
+            return 0;
+
+        case ALG_WE_POINTER_DOWN: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float bar_w = style_num(self, ALGUI_STYLE_SCROLLBAR_WIDTH, 4.0f);
+            if (bar_w > 0.0f && info->x >= body.w - bar_w - 4.0f && state->content_h > list_viewport_h(self, body)) {
+                state->dragging = 1;
+                state->drag_origin_y = info->y;
+                state->drag_origin_offset = state->offset;
+                return 1;
+            }
+            // 点行即选中（列表自己算第几行 —— 没有行控件，所以不需要它们参与命中）
+            list_notify_select(self, *state, list_row_at(self, *state, body, info->x, info->y));
+            return 1;
+        }
+
+        case ALG_WE_POINTER_UP:
+            if (state->dragging) {
+                state->dragging = 0;
+                return 1;
+            }
+            return 0;
+
+        case ALG_WE_WHEEL: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            list_clamp(self, *state, body);                    // 没绘制过也要有正确的内容高度
+            const float view_h = list_viewport_h(self, body);
+            const float max_offset = state->content_h > view_h ? state->content_h - view_h : 0.0f;
+            if (max_offset <= 0.0f) return 0;                 // 没得滚 → 交给父级
+            const float step = style_num(self, ALGUI_STYLE_SCROLL_STEP, 48.0f);
+            const float want = clamp_float(state->offset - info->delta * step, 0.0f, max_offset);
+            if (want == state->offset) return 0;               // 到头还继续滚 → 也交给父级
+            state->offset = want;
+            alg_widget_invalidate(self);
+            return 1;
+        }
+
+        case ALG_WE_KEY_DOWN: {
+            // 键盘导航：上/下选行（表格该有的基本操作）
+            if (info->key == ALG_KEY_UP || info->key == ALG_KEY_DOWN) {
+                if (state->rows <= 0) return 0;
+                const int32_t next = info->key == ALG_KEY_DOWN
+                                         ? (state->selected < 0 ? 0 : state->selected + 1)
+                                         : (state->selected <= 0 ? 0 : state->selected - 1);
+                list_notify_select(self, *state, next);
+                list_scroll_to_row(self, *state, next);
+                return 1;
+            }
+            return 0;
+        }
+
+        default:
+            return 0;
+    }
+}
+// ===========================================================================
+//  第五批：动画小组件 —— 转圈(spinner) / 浮动提示(toast) / 遮罩(overlay) / 分段控件(segmented)
+//
+//  这四个的共同点：都需要**逐帧推进**（引擎的 ALG_WE_TICK 就是给这个用的），
+//  而且都是"自己画自己"的小控件 —— 没有素材、没有系统主题依赖，任意 DPI 都清晰。
+// ===========================================================================
+struct SpinnerState {
+    uint32_t magic;
+    float    phase;      ///< 0..1，转过的比例
+    int32_t  frames;     ///< 推进过的帧数（自检用：证明真的在动）
+};
+
+constexpr uint32_t kSpinnerMagic = 0x53504E52u;   // 'SPNR'
+/// 第五批的默认用色（全部可被同名样式属性覆盖）：主色 / 提示底色与文字 / 遮罩 / 分段控件
+constexpr alg_color kAccent       {79, 70, 229, 255};
+constexpr alg_color kToastBg      {23, 26, 33, 240};
+constexpr alg_color kToastFg      {255, 255, 255, 255};
+constexpr alg_color kMask         {15, 18, 25, 120};
+constexpr alg_color kSegTrack     {238, 240, 244, 255};
+constexpr alg_color kSegPill      {255, 255, 255, 255};
+constexpr alg_color kSegText      {110, 118, 133, 255};
+constexpr alg_color kSegTextActive{23, 26, 33, 255};
+
+int32_t ALG_CALL spinner_proc(alg_widget* self, int32_t event,
+                              const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<SpinnerState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kSpinnerMagic;
+            state->phase = 0.0f;
+            state->frames = 0;
+            return 1;
+
+        case ALG_WE_TICK: {
+            // 只有"开着"的转圈才要下一帧 —— 停下来的控件不该让引擎一直重绘
+            if (style_num(self, ALGUI_STYLE_SPINNER_RUNNING, 1.0f) == 0.0f) return 0;
+            const float speed = style_num(self, ALGUI_STYLE_SPINNER_SPEED, 1.1f);   // 圈/秒
+            state->phase += (info->delta * 0.001f) * speed;
+            while (state->phase >= 1.0f) state->phase -= 1.0f;
+            ++state->frames;
+            alg_widget_invalidate(self);
+            return 1;
+        }
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+            const alg_rect body = alg_widget_get_bounds(self);
+            const int32_t dots = static_cast<int32_t>(style_num(self, ALGUI_STYLE_SPINNER_DOTS, 8.0f));
+            if (dots <= 0) return 1;
+            const alg_color color = alg_widget_style_color(self, ALGUI_STYLE_SPINNER_COLOR, kAccent,
+                                                          ALG_STYLE_ANY_STATE);
+            const float side = body.w < body.h ? body.w : body.h;
+            const float dot = side * 0.16f;
+            const float radius = side * 0.5f - dot * 0.5f;
+            const float cx = body.x + body.w * 0.5f;
+            const float cy = body.y + body.h * 0.5f;
+            // 不用"弧线图元"：一圈逐渐透明的圆点更像那种加载指示器，而且只用 fill_ellipse
+            for (int32_t i = 0; i < dots; ++i) {
+                const float t = static_cast<float>(i) / static_cast<float>(dots);
+                float a = 1.0f - t;
+                // 亮度按相位转起来：头部最亮
+                float rel = t - state->phase;
+                rel -= std::floor(rel);                       // 0..1
+                a = (1.0f - rel) * (1.0f - rel);
+                const float angle = rel * 6.28318530718f;
+                const alg_rect r{cx + std::cos(angle) * radius - dot * 0.5f,
+                                 cy + std::sin(angle) * radius - dot * 0.5f, dot, dot};
+                alg_color c = color;
+                c.a = static_cast<uint8_t>(clamp_float(a, 0.0f, 1.0f) * 255.0f);
+                alg_canvas_fill_ellipse(canvas, &r, c);
+            }
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+// ---- 浮动提示（toast）-----------------------------------------------------
+struct ToastState {
+    uint32_t magic;
+    float    elapsed;      ///< 已经活了多久（ms）
+    int32_t  closing;      ///< 已经进入"淡出"
+    int32_t  closed;       ///< 已经销毁（销毁后句柄失效，这里只是防重入）
+    algui_toast_close_fn on_close;
+    void*    close_user;
+};
+
+constexpr uint32_t kToastMagic = 0x54535421u;   // 'TST!'
+
+void toast_begin(alg_widget* self, ToastState* state) {
+    state->closing = 1;
+    state->elapsed = 0.0f;
+    if (state->on_close != nullptr) state->on_close(self, state->close_user);
+}
+
+int32_t ALG_CALL toast_proc(alg_widget* self, int32_t event,
+                            const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<ToastState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kToastMagic;
+            state->elapsed = 0.0f;
+            state->closing = 0;
+            state->closed = 0;
+            state->on_close = nullptr;
+            state->close_user = nullptr;
+            return 1;
+
+        case ALG_WE_TICK: {
+            if (state->closed) return 0;
+            state->elapsed += info->delta;
+            const float hold = style_num(self, ALGUI_STYLE_TOAST_DURATION, 2600.0f);
+            const float anim = style_num(self, ALGUI_STYLE_TOAST_ANIM, 200.0f);
+            if (!state->closing && state->elapsed >= hold) toast_begin(self, state);
+            if (state->closing && state->elapsed >= (anim > 0.0f ? anim : 1.0f)) {
+                state->closed = 1;
+                alg_widget_destroy(self);        // 到点了自己销毁：调用方不用记着一堆提示控件
+                return 0;
+            }
+            alg_widget_invalidate(self);
+            return 1;
+        }
+
+        case ALG_WE_POINTER_DOWN:
+            if (!state->closing) toast_begin(self, state);   // 点一下就提前收走
+            return 1;
+
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float anim = style_num(self, ALGUI_STYLE_TOAST_ANIM, 200.0f);
+            // 淡入 + 从右侧滑进来；淡出反向。t: 0 = 刚出现/刚要走，1 = 完全显示
+            float t = 1.0f;
+            if (state->closing) {
+                t = anim > 0.0f ? 1.0f - clamp_float(state->elapsed / anim, 0.0f, 1.0f) : 0.0f;
+            } else if (anim > 0.0f && state->elapsed < anim) {
+                t = clamp_float(state->elapsed / anim, 0.0f, 1.0f);
+            }
+            const float slide = (1.0f - t) * 24.0f;
+            alg_rect box{body.x + slide, body.y, body.w, body.h};
+            const alg_color bg = alg_widget_style_color(self, ALG_STYLE_BACKGROUND, kToastBg,
+                                                        ALG_STYLE_ANY_STATE);
+            const alg_color fg = alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR, kToastFg,
+                                                        ALG_STYLE_ANY_STATE);
+            alg_color fill = bg;
+            fill.a = static_cast<uint8_t>(clamp_float(static_cast<float>(bg.a) * t, 0.0f, 255.0f));
+            alg_color text = fg;
+            text.a = static_cast<uint8_t>(clamp_float(static_cast<float>(fg.a) * t, 0.0f, 255.0f));
+            const float radius = style_num(self, ALG_STYLE_BORDER_RADIUS, 10.0f);
+            alg_canvas_fill_round_rect(canvas, &box, radius, fill);
+            const char* message = alg_widget_get_text(self);
+            if (message != nullptr && message[0] != '\0') {
+                alg_rect inner{box.x + 14.0f, box.y, box.w - 28.0f, box.h};
+                alg_canvas_draw_text(canvas, self, message, &inner, text, ALG_ALIGN_LEFT,
+                                     ALG_VALIGN_MIDDLE);
+            }
+            return 1;
+        }
+
+        default:
+            return 0;
+    }
+}
+
+// ---- 遮罩（overlay）：铺一层半透明底 + 把自己的孩子摆到中间 ----------------
+struct OverlayState { uint32_t magic; };
+constexpr uint32_t kOverlayMagic = 0x4F564C59u;   // 'OVLY'
+
+/// 把孩子摆到正中间（保持孩子自己声明的尺寸）—— 遮罩同时兼任"居中容器"
+void overlay_center_children(alg_widget* self) {
+    const alg_rect body = alg_widget_get_bounds(self);
+    const int32_t count = alg_widget_child_count(self);
+    for (int32_t i = 0; i < count; ++i) {
+        alg_widget* child = alg_widget_child_at(self, i);
+        if (child == nullptr) continue;
+        alg_rect r = alg_widget_get_bounds(child);
+        const alg_rect want{body.x + (body.w - r.w) * 0.5f, body.y + (body.h - r.h) * 0.5f, r.w, r.h};
+        if (r.x == want.x && r.y == want.y) continue;
+        alg_widget_set_bounds(child, &want);
+    }
+}
+
+int32_t ALG_CALL overlay_proc(alg_widget* self, int32_t event,
+                              const alg_widget_event_info* info, void* /*user*/) {
+    auto* state = static_cast<OverlayState*>(alg_widget_user_data(self));
+    if (state == nullptr) return 0;
+    switch (event) {
+        case ALG_WE_INIT:
+            state->magic = kOverlayMagic;
+            alg_widget_set_clip_children(self, 1);
+            return 1;
+
+        case ALG_WE_PAINT:
+        case ALG_WE_TICK: {
+            overlay_center_children(self);
+            if (event == ALG_WE_TICK) return 0;              // 遮罩自己不动，不需要帧
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+            const alg_rect body = alg_widget_get_bounds(self);
+            const alg_color mask = alg_widget_style_color(self, ALGUI_STYLE_OVERLAY_MASK, kMask,
+                                                         ALG_STYLE_ANY_STATE);
+            alg_canvas_fill_rect(canvas, &body, mask);
+            return 1;
+        }
+
+        case ALG_WE_POINTER_DOWN:
+        case ALG_WE_POINTER_UP:
+        case ALG_WE_WHEEL:
+            return 1;        // 吃掉事件：遮罩下面的东西不该被点到（模态的本意）
+
+        default:
+            return 0;
+    }
+}
+
+// ---- 分段控件（segmented）：一排选项 + 一个滑动的"药丸" --------------------
+struct SegmentedState {
+    uint32_t magic;
+    std::vector<std::string> items;
+    int32_t  selected;
+    int32_t  hover;
+    int32_t  changes;
+    algui_segmented_change_fn on_change;
+    void*    change_user;
+};
+
+constexpr uint32_t kSegmentedMagic = 0x53454721u;   // 'SEG!'
+
+/// 每一项的矩形（等分宽度）
+alg_rect segment_rect_of(alg_widget* self, const SegmentedState& state, const alg_rect& body,
+                         int32_t index) {
+    const float pad = style_num(self, ALGUI_STYLE_SEGMENT_PAD, 3.0f);
+    const float gap = style_num(self, ALGUI_STYLE_GAP, 2.0f);
+    const int32_t n = static_cast<int32_t>(state.items.size());
+    if (n <= 0) return alg_rect{body.x, body.y, 0.0f, 0.0f};
+    const float inner_w = body.w - pad * 2.0f - gap * static_cast<float>(n - 1);
+    const float each = inner_w / static_cast<float>(n);
+    return alg_rect{body.x + pad + static_cast<float>(index) * (each + gap), body.y + pad, each,
+                    body.h - pad * 2.0f};
+}
+
+/// 指针局部坐标 → 第几段（不在任何一段上返回 -1）。
+/// 同样的坑：段矩形是**窗口坐标**（绘制要用），所以比较时先把原点挪回 0。
+int32_t segmented_index_at(alg_widget* self, const SegmentedState& state, const alg_rect& body,
+                           float x, float y) {
+    if (y < 0.0f || y > body.h) return -1;
+    const alg_rect local{0.0f, 0.0f, body.w, body.h};
+    for (int32_t i = 0; i < static_cast<int32_t>(state.items.size()); ++i) {
+        const alg_rect r = segment_rect_of(self, state, local, i);
+        if (x >= r.x && x <= r.x + r.w) return i;
+    }
+    return -1;
+}
+
+void segmented_select(alg_widget* self, SegmentedState& state, int32_t index) {
+    if (index < 0 || index >= static_cast<int32_t>(state.items.size())) return;
+    if (state.selected == index) return;
+    state.selected = index;
+    ++state.changes;
+    alg_widget_invalidate(self);
+    if (state.on_change != nullptr) state.on_change(self, index, state.change_user);
+}
+
+int32_t ALG_CALL segmented_proc(alg_widget* self, int32_t event,
+                                const alg_widget_event_info* info, void* /*user*/) {
+    auto* raw = alg_widget_user_data(self);
+    if (raw == nullptr) return 0;
+    if (event == ALG_WE_INIT) {
+        auto* fresh = new (raw) SegmentedState();     // 带 vector：必须 placement new
+        fresh->magic = kSegmentedMagic;
+        fresh->selected = 0;
+        fresh->hover = -1;
+        fresh->changes = 0;
+        fresh->on_change = nullptr;
+        fresh->change_user = nullptr;
+        return 1;
+    }
+    auto* state = static_cast<SegmentedState*>(raw);
+    if (event == ALG_WE_DESTROY) {
+        if (state->magic == kSegmentedMagic) state->~SegmentedState();
+        return 0;
+    }
+    if (state->magic != kSegmentedMagic) return 0;
+
+    switch (event) {
+        case ALG_WE_PAINT: {
+            alg_canvas* canvas = info->canvas;
+            if (canvas == nullptr) return 0;
+            const alg_rect body = alg_widget_get_bounds(self);
+            const float pad = style_num(self, ALGUI_STYLE_SEGMENT_PAD, 3.0f);
+            const alg_color track = alg_widget_style_color(self, ALG_STYLE_BACKGROUND, kSegTrack,
+                                                          ALG_STYLE_ANY_STATE);
+            const alg_color pill = alg_widget_style_color(self, ALGUI_STYLE_SEGMENT_PILL, kSegPill,
+                                                         ALG_STYLE_ANY_STATE);
+            const alg_color fg = alg_widget_style_color(self, ALGUI_STYLE_SEGMENT_TEXT, kSegText,
+                                                       ALG_STYLE_ANY_STATE);
+            const alg_color fg_active = alg_widget_style_color(
+                self, ALGUI_STYLE_SEGMENT_TEXT_ACTIVE, kSegTextActive, ALG_STYLE_ANY_STATE);
+            const float radius = style_num(self, ALG_STYLE_BORDER_RADIUS, 9.0f);
+            alg_canvas_fill_round_rect(canvas, &body, radius, track);
+            const int32_t n = static_cast<int32_t>(state->items.size());
+            if (n <= 0) return 1;
+            const alg_rect sel = segment_rect_of(self, *state, body, state->selected);
+            alg_canvas_fill_round_rect(canvas, &sel, radius - pad, pill);
+            for (int32_t i = 0; i < n; ++i) {
+                const alg_rect r = segment_rect_of(self, *state, body, i);
+                alg_canvas_draw_text(canvas, self, state->items[static_cast<size_t>(i)].c_str(), &r,
+                                     i == state->selected ? fg_active : fg, ALG_ALIGN_CENTER,
+                                     ALG_VALIGN_MIDDLE);
+            }
+            return 1;
+        }
+
+        case ALG_WE_POINTER_MOVE: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            const int32_t hover = segmented_index_at(self, *state, body, info->x, info->y);
+            if (hover != state->hover) {
+                state->hover = hover;
+                alg_widget_invalidate(self);
+            }
+            return 1;
+        }
+
+        case ALG_WE_POINTER_LEAVE:
+            if (state->hover != -1) {
+                state->hover = -1;
+                alg_widget_invalidate(self);
+            }
+            return 0;
+
+        case ALG_WE_POINTER_DOWN: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            segmented_select(self, *state, segmented_index_at(self, *state, body, info->x, info->y));
+            return 1;
+        }
+
+        case ALG_WE_KEY_DOWN: {
+            const int32_t n = static_cast<int32_t>(state->items.size());
+            if (n <= 0) return 0;
+            if (info->key == ALG_KEY_RIGHT) {
+                segmented_select(self, *state, (state->selected + 1) % n);
+                return 1;
+            }
+            if (info->key == ALG_KEY_LEFT) {
+                segmented_select(self, *state, (state->selected + n - 1) % n);
+                return 1;
+            }
+            return 0;
+        }
+
+        default:
+            return 0;
+    }
+}
+
 /// 注册一个控件类的小工具
 bool register_class(alg_engine* engine, const char* name, uint32_t user_data_size,
                     alg_widget_proc proc, int32_t cursor = ALG_CURSOR_HAND,
@@ -1803,6 +2531,28 @@ int32_t ALG_CALL algui_extras_register(alg_engine* engine) {
         ++registered;
     }
     if (register_class(engine, ALGUI_CLASS_GRID, sizeof(LayoutState), &grid_proc, ALG_CURSOR_ARROW, 0u)) {
+        ++registered;
+    }
+    // 第四批：列表视图（自绘表格：行不是控件，但表自己参与命中/聚焦/键盘导航）
+    if (register_class(engine, ALGUI_CLASS_LIST_VIEW, sizeof(ListViewState), &list_view_proc,
+                       ALG_CURSOR_ARROW)) {
+        ++registered;
+    }
+    // 第五批：动画小组件（转圈 / 浮动提示 / 遮罩 / 分段控件）
+    // 遮罩不聚焦（它是"挡板"，键盘焦点该留在原来的控件上），但参与命中（吃掉点击）
+    if (register_class(engine, ALGUI_CLASS_SPINNER, sizeof(SpinnerState), &spinner_proc,
+                       ALG_CURSOR_ARROW, 0u)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_TOAST, sizeof(ToastState), &toast_proc,
+                       ALG_CURSOR_HAND, ALG_WCF_INTERACTIVE)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_OVERLAY, sizeof(OverlayState), &overlay_proc,
+                       ALG_CURSOR_ARROW, ALG_WCF_INTERACTIVE)) {
+        ++registered;
+    }
+    if (register_class(engine, ALGUI_CLASS_SEGMENTED, sizeof(SegmentedState), &segmented_proc)) {
         ++registered;
     }
     return registered;
@@ -2071,6 +2821,7 @@ void ALG_CALL algui_layout_apply(alg_widget* widget) {
         case kRowMagic:    flow_layout(widget, FlowAxis::Horizontal); break;
         case kGridMagic:   grid_layout(widget); break;
         case kScrollMagic: scroll_view_settle(widget, reinterpret_cast<ScrollViewState*>(state)); break;
+        case kOverlayMagic: overlay_center_children(widget); break;   // 遮罩兼任"居中容器"
         default: return;
     }
     alg_widget_invalidate(widget);
@@ -2112,6 +2863,232 @@ int ALG_CALL algui_scroll_view_scroll_to(alg_widget* widget, alg_widget* child) 
     scroll_view_settle(widget, state);
     alg_widget_invalidate(widget);
     return 1;
+}
+
+// ---- 列表视图：对外 API（全部是"改状态 + 重绘"的薄封装）-------------------
+void ALG_CALL algui_list_view_set_columns(alg_widget* widget, const float* widths,
+                                          const char* const* titles, int32_t count) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr || widths == nullptr || count < 0) return;
+    if (count > kMaxListColumns) count = kMaxListColumns;
+    state->widths.assign(widths, widths + count);
+    state->aligns.assign(static_cast<size_t>(count), static_cast<int32_t>(ALG_ALIGN_LEFT));
+    state->header.assign(static_cast<size_t>(count), std::string());
+    if (titles != nullptr) {
+        for (int32_t c = 0; c < count; ++c) {
+            state->header[static_cast<size_t>(c)] = titles[c] != nullptr ? titles[c] : "";
+        }
+    }
+    state->columns = count;
+    alg_widget_invalidate(widget);
+}
+
+void ALG_CALL algui_list_view_set_column_align(alg_widget* widget, int32_t column, int32_t align) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    if (column < 0 || column >= static_cast<int32_t>(state->aligns.size())) return;
+    if (align != ALG_ALIGN_LEFT && align != ALG_ALIGN_CENTER && align != ALG_ALIGN_RIGHT) return;
+    state->aligns[static_cast<size_t>(column)] = align;
+    alg_widget_invalidate(widget);
+}
+
+int32_t ALG_CALL algui_list_view_add_row(alg_widget* widget, const char* const* cells,
+                                         int32_t count) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr || state->columns <= 0) return -1;
+    const int32_t row = state->rows;
+    for (int32_t c = 0; c < state->columns; ++c) {
+        state->cells.push_back(c < count && cells != nullptr && cells[c] != nullptr ? cells[c] : "");
+        state->cell_colors.push_back(alg_color{0, 0, 0, 0});
+    }
+    state->rows += 1;
+    const alg_rect body = alg_widget_get_bounds(widget);
+    list_clamp(widget, *state, body);
+    alg_widget_invalidate(widget);
+    return row;
+}
+
+void ALG_CALL algui_list_view_clear_rows(alg_widget* widget) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    state->cells.clear();
+    state->cell_colors.clear();
+    state->rows = 0;
+    state->selected = -1;
+    state->hover = -1;
+    state->offset = 0.0f;
+    alg_widget_invalidate(widget);
+}
+
+void ALG_CALL algui_list_view_set_cell_text(alg_widget* widget, int32_t row, int32_t column,
+                                            const char* text_utf8) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    if (row < 0 || row >= state->rows || column < 0 || column >= state->columns) return;
+    const size_t index = static_cast<size_t>(row) * static_cast<size_t>(state->columns) +
+                         static_cast<size_t>(column);
+    if (index >= state->cells.size()) return;
+    state->cells[index] = text_utf8 != nullptr ? text_utf8 : "";
+    alg_widget_invalidate(widget);
+}
+
+void ALG_CALL algui_list_view_set_cell_color(alg_widget* widget, int32_t row, int32_t column,
+                                             alg_color color) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    if (row < 0 || row >= state->rows || column < 0 || column >= state->columns) return;
+    const size_t index = static_cast<size_t>(row) * static_cast<size_t>(state->columns) +
+                         static_cast<size_t>(column);
+    if (index >= state->cell_colors.size()) return;
+    state->cell_colors[index] = color;
+    alg_widget_invalidate(widget);
+}
+
+int32_t ALG_CALL algui_list_view_row_count(alg_widget* widget) {
+    const auto* state = static_cast<const ListViewState*>(state_of(widget, kListMagic));
+    return state != nullptr ? state->rows : 0;
+}
+
+int32_t ALG_CALL algui_list_view_selected(alg_widget* widget) {
+    const auto* state = static_cast<const ListViewState*>(state_of(widget, kListMagic));
+    return state != nullptr ? state->selected : -1;
+}
+
+void ALG_CALL algui_list_view_set_selected(alg_widget* widget, int32_t index) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    if (index < -1 || index >= state->rows) return;
+    // 程序化选中**不发回调**（与"用户点了"区分开，和 ExDUIR 的 set_select 一致）
+    if (state->selected == index) return;
+    state->selected = index;
+    alg_widget_invalidate(widget);
+}
+
+void ALG_CALL algui_list_view_scroll_to_row(alg_widget* widget, int32_t index) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    if (index < 0 || index >= state->rows) return;
+    list_scroll_to_row(widget, *state, index);
+}
+
+float ALG_CALL algui_list_view_scroll(alg_widget* widget) {
+    const auto* state = static_cast<const ListViewState*>(state_of(widget, kListMagic));
+    return state != nullptr ? state->offset : 0.0f;
+}
+
+void ALG_CALL algui_list_view_set_scroll(alg_widget* widget, float offset) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    state->offset = offset;
+    list_clamp(widget, *state, alg_widget_get_bounds(widget));
+    alg_widget_invalidate(widget);
+}
+
+void ALG_CALL algui_list_view_on_select(alg_widget* widget, algui_list_select_fn fn, void* user) {
+    auto* state = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (state == nullptr) return;
+    state->on_select = fn;
+    state->select_user = user;
+}
+
+// ---- 浮动提示：弹一条 + 往上叠 -------------------------------------------
+alg_widget* ALG_CALL algui_toast_show(alg_widget* parent, const char* text_utf8, int32_t kind) {
+    if (parent == nullptr || text_utf8 == nullptr) return nullptr;
+    const alg_rect body = alg_widget_get_bounds(parent);
+    const float w = 280.0f;
+    const float h = 44.0f;
+    const float margin = 20.0f;
+    const float gap = 8.0f;
+
+    // 往上叠：已有的提示（同父、同类）都往上顶一格。
+    // 这里用的是 v0.9 ③ 加的控件树查询 + 魔数校验 —— 不需要任何"提示管理器"。
+    int32_t stacked = 0;
+    const int32_t count = alg_widget_child_count(parent);
+    for (int32_t i = 0; i < count; ++i) {
+        alg_widget* child = alg_widget_child_at(parent, i);
+        if (state_of(child, kToastMagic) == nullptr) continue;
+        alg_rect r = alg_widget_get_bounds(child);
+        r.y -= (h + gap);
+        alg_widget_set_bounds(child, &r);
+        ++stacked;
+    }
+
+    const alg_rect rect{body.x + body.w - w - margin, body.y + body.h - h - margin, w, h};
+    alg_widget* toast = alg_widget_create_ex(parent, ALGUI_CLASS_TOAST, &rect);
+    if (toast == nullptr) return nullptr;
+    alg_widget_set_text(toast, text_utf8);
+    // kind 只影响底色：0=深色 1=绿 2=橙 3=红
+    static const alg_color kinds[4] = {{23, 26, 33, 240},
+                                       {22, 163, 74, 240},
+                                       {217, 119, 6, 240},
+                                       {220, 38, 38, 240}};
+    const int32_t k = (kind >= 0 && kind < 4) ? kind : 0;
+    alg_widget_set_style_color_all(toast, ALG_STYLE_BACKGROUND, kinds[k]);
+    alg_widget_set_style_color_all(toast, ALG_STYLE_TEXT_COLOR, kToastFg);
+    alg_widget_set_style_number(toast, ALG_STYLE_BORDER_RADIUS, 10.0f, ALG_STYLE_ANY_STATE);
+    (void)stacked;
+    return toast;
+}
+
+void ALG_CALL algui_toast_dismiss(alg_widget* widget) {
+    auto* state = static_cast<ToastState*>(state_of(widget, kToastMagic));
+    if (state == nullptr || state->closing || state->closed) return;
+    toast_begin(widget, state);
+}
+
+void ALG_CALL algui_toast_on_close(alg_widget* widget, algui_toast_close_fn fn, void* user) {
+    auto* state = static_cast<ToastState*>(state_of(widget, kToastMagic));
+    if (state == nullptr) return;
+    state->on_close = fn;
+    state->close_user = user;
+}
+
+int32_t ALG_CALL algui_toast_count(alg_widget* parent) {
+    if (parent == nullptr) return 0;
+    int32_t live = 0;
+    const int32_t count = alg_widget_child_count(parent);
+    for (int32_t i = 0; i < count; ++i) {
+        alg_widget* child = alg_widget_child_at(parent, i);
+        if (state_of(child, kToastMagic) != nullptr) ++live;
+    }
+    return live;
+}
+
+// ---- 分段控件 -------------------------------------------------------------
+int32_t ALG_CALL algui_segmented_add(alg_widget* widget, const char* text_utf8) {
+    auto* state = static_cast<SegmentedState*>(state_of(widget, kSegmentedMagic));
+    if (state == nullptr) return -1;
+    state->items.push_back(text_utf8 != nullptr ? text_utf8 : "");
+    alg_widget_invalidate(widget);
+    return static_cast<int32_t>(state->items.size()) - 1;
+}
+
+int32_t ALG_CALL algui_segmented_selected(alg_widget* widget) {
+    const auto* state = static_cast<const SegmentedState*>(state_of(widget, kSegmentedMagic));
+    return state != nullptr ? state->selected : -1;
+}
+
+void ALG_CALL algui_segmented_set_selected(alg_widget* widget, int32_t index) {
+    auto* state = static_cast<SegmentedState*>(state_of(widget, kSegmentedMagic));
+    if (state == nullptr) return;
+    if (index < 0 || index >= static_cast<int32_t>(state->items.size())) return;
+    // 程序化切换不发回调（与"用户点了"区分开）
+    if (state->selected == index) return;
+    state->selected = index;
+    alg_widget_invalidate(widget);
+}
+
+int32_t ALG_CALL algui_segmented_count(alg_widget* widget) {
+    const auto* state = static_cast<const SegmentedState*>(state_of(widget, kSegmentedMagic));
+    return state != nullptr ? static_cast<int32_t>(state->items.size()) : 0;
+}
+
+void ALG_CALL algui_segmented_on_change(alg_widget* widget, algui_segmented_change_fn fn,
+                                        void* user) {
+    auto* state = static_cast<SegmentedState*>(state_of(widget, kSegmentedMagic));
+    if (state == nullptr) return;
+    state->on_change = fn;
+    state->change_user = user;
 }
 
 } // extern "C"

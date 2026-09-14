@@ -205,7 +205,7 @@ public:
     explicit Extras(const Engine& engine) : Extras(engine.handle()) {}
 
     /// 扩展控件类的个数（algui_extras_register 全部注册成功时就是这个数）
-    static constexpr int kClassCount = 12;
+    static constexpr int kClassCount = 17;
     bool ok() const noexcept { return registered_ == kClassCount; }
     int  registered() const noexcept { return registered_; }
 

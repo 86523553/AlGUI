@@ -89,6 +89,12 @@ public:
     // ---- WindowCallbacks：单一入口 ----
     void on_event(const Event& ev) override;
 
+    // ---- 控件销毁的收尾（ABI 层要用）--------------------------------------
+    /// 事件投递期间为真：此时销毁控件只能**延后**（上层正在遍历控件树）
+    bool in_delivery() const noexcept { return delivery_depth_ > 0; }
+    /// 把控件从窗口的裸指针登记处摘掉（悬停/按下/焦点），销毁前必须调
+    void forget_widget(Widget* w) noexcept;
+
 private:
     void ensure_surface(int w, int h);
     void apply_cursor_for(Widget* hovered);
@@ -107,6 +113,11 @@ private:
     /// 字符输入（只投给焦点控件）
     void handle_text_input(const char* text_utf8);
     void advance_animation(float dt_ms);
+    /// 进入/离开一次事件投递（可嵌套）。离开最外层时统一处理"延后销毁"的控件
+    void begin_delivery();
+    void end_delivery();
+    /// 在安全点析构"申请了延后销毁"的控件（见 Widget::request_destroy）
+    void sweep_destroyed();
 
     Engine&  engine_;
     void*    native_ = nullptr;
@@ -117,6 +128,7 @@ private:
     Widget*  focus_ = nullptr;
     Color    background_{rgba(32, 33, 36)};
     SizeF    client_{};
+    int32_t  delivery_depth_ = 0;   ///< 事件投递嵌套层数（>0 时销毁控件要延后）
     bool     destroyed_ = false;
     bool     animating_ = false;
     Handle   handle_ = kInvalidHandle;

@@ -160,6 +160,16 @@ add_executable(algui_layout_test tests/extras/layout_test.cpp)
 target_include_directories(algui_layout_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(algui_layout_test PRIVATE algui)
 
+# 第四批：列表视图（自绘表格：行不是控件 → 命中/悬停/滚动/键盘全在自己的过程里）
+add_executable(algui_list_view_test tests/extras/list_view_test.cpp)
+target_include_directories(algui_list_view_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_list_view_test PRIVATE algui)
+
+# 第五批：动画小组件（转圈 / 浮动提示 / 遮罩 / 分段控件）
+add_executable(algui_feedback_test tests/extras/feedback_test.cpp)
+target_include_directories(algui_feedback_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(algui_feedback_test PRIVATE algui)
+
 # 排版分级：字体族/字重/字号/省略号（v0.9 ②）
 # 判据是**测量宽度**而不是属性读回 —— 只读回属性的话，后端把 family 丢掉也能过
 add_executable(algui_typography_test tests/core/typography_test.cpp)

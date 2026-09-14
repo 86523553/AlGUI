@@ -214,6 +214,104 @@ ALG_API int   ALG_CALL algui_scroll_view_scroll_to(alg_widget* widget, alg_widge
 /* 内容高度用样式属性覆盖（<=0 表示"按孩子算"） */
 #define ALGUI_STYLE_CONTENT_HEIGHT  "content-height"
 
+/* ==========================================================================
+ *  第四批扩展控件：列表视图（v0.9 ④）
+ *
+ *  **整张表就是一个控件，行不是控件** —— 与滚动区那条"孩子是控件"的路子刻意不同：
+ *    * 一千行 = 一千个控件，句柄表/命中/绘制遍历都跟着长；而表格命中本来就只是"算第几行"
+ *    * 悬停/选中要高亮**整行**：行若由"容器 + label"拼成，鼠标在文字上时命中的是 label，
+ *      行自己收不到 hover（引擎的 hover 只给最深的那个控件）
+ *  所以这里是 XCGUI 那种"自绘 + 行模型"：列、文本、选中、滚动都在这一个控件里。
+ *  代价说清楚：单元格里放不了别的控件（要做的话得有"子控件单元格"模式）。
+ * ========================================================================*/
+#define ALGUI_CLASS_LIST_VIEW "algui.list_view"
+#define ALGUI_STYLE_LIST_ROW_HEIGHT        "list-row-height"         /* 数：行高，默认 36 */
+#define ALGUI_STYLE_LIST_HEADER_HEIGHT     "list-header-height"      /* 数：表头高，默认 32；0 = 不画表头 */
+#define ALGUI_STYLE_LIST_HEADER_COLOR      "list-header-color"       /* 色：表头底色 */
+#define ALGUI_STYLE_LIST_HEADER_TEXT_COLOR "list-header-text-color"  /* 色：列标题文字 */
+#define ALGUI_STYLE_LIST_TEXT_COLOR        "list-text-color"         /* 色：单元格默认文字 */
+#define ALGUI_STYLE_LIST_STRIPE            "list-stripe"             /* 色：奇数行斑马纹（默认不画） */
+#define ALGUI_STYLE_LIST_HOVER_COLOR       "list-hover-color"        /* 色：悬停行底色 */
+#define ALGUI_STYLE_LIST_SELECT_COLOR      "list-select-color"       /* 色：选中行底色 */
+#define ALGUI_STYLE_LIST_LINE_COLOR        "list-line-color"         /* 色：行分隔线（默认不画） */
+#define ALGUI_STYLE_LIST_CELL_PAD          "list-cell-pad"           /* 数：单元格左右内缩，默认 12 */
+
+/* 列宽：> 0 固定像素；<= 0 弹性（所有弹性列平分剩余宽度）。列标题用 set_header 给。 */
+ALG_API void ALG_CALL algui_list_view_set_columns(alg_widget* widget, const float* widths,
+                                                  const char* const* titles, int32_t count);
+/* 整列的水平对齐（alg_halign）；数字列一般用 ALG_ALIGN_RIGHT */
+ALG_API void ALG_CALL algui_list_view_set_column_align(alg_widget* widget, int32_t column,
+                                                       int32_t align);
+/* 追加一行（返回行号，-1 = 失败）。cells 不够的列留空。 */
+ALG_API int32_t ALG_CALL algui_list_view_add_row(alg_widget* widget, const char* const* cells,
+                                                 int32_t count);
+ALG_API void  ALG_CALL algui_list_view_clear_rows(alg_widget* widget);
+ALG_API void  ALG_CALL algui_list_view_set_cell_text(alg_widget* widget, int32_t row, int32_t column,
+                                                     const char* text_utf8);
+/* 单元格文字色（a == 0 恢复默认）。状态列"监控中/等待中"这类就靠它。 */
+ALG_API void  ALG_CALL algui_list_view_set_cell_color(alg_widget* widget, int32_t row, int32_t column,
+                                                      alg_color color);
+ALG_API int32_t ALG_CALL algui_list_view_row_count(alg_widget* widget);
+/* 选中行：-1 = 没有选中 */
+ALG_API int32_t ALG_CALL algui_list_view_selected(alg_widget* widget);
+ALG_API void  ALG_CALL algui_list_view_set_selected(alg_widget* widget, int32_t index);
+/* 滚到某一行可见 */
+ALG_API void  ALG_CALL algui_list_view_scroll_to_row(alg_widget* widget, int32_t index);
+ALG_API float ALG_CALL algui_list_view_scroll(alg_widget* widget);
+ALG_API void  ALG_CALL algui_list_view_set_scroll(alg_widget* widget, float offset);
+typedef void (ALG_CALL *algui_list_select_fn)(alg_widget* widget, int32_t index, void* user);
+ALG_API void  ALG_CALL algui_list_view_on_select(alg_widget* widget, algui_list_select_fn fn,
+                                                 void* user);
+
+/* ==========================================================================
+ *  第五批扩展控件：动画小组件（v0.9 ④）
+ *
+ *  四个都是"逐帧推进"的（引擎的 ALG_WE_TICK 就是干这个的），而且**自己画自己**：
+ *  没有素材、不依赖系统主题，任意 DPI 都清晰。转圈用的是一圈渐隐的圆点 ——
+ *  只需 fill_ellipse 一个图元，不必给画布加弧线路径。
+ * ========================================================================*/
+#define ALGUI_CLASS_SPINNER   "algui.spinner"
+#define ALGUI_CLASS_TOAST     "algui.toast"
+#define ALGUI_CLASS_OVERLAY   "algui.overlay"
+#define ALGUI_CLASS_SEGMENTED "algui.segmented"
+
+/* ---- 转圈（algui.spinner）：纯展示，不参与命中 ---- */
+#define ALGUI_STYLE_SPINNER_COLOR   "spinner-color"    /* 色：点色 */
+#define ALGUI_STYLE_SPINNER_SPEED   "spinner-speed"    /* 数：每秒转多少圈，默认 1.1 */
+#define ALGUI_STYLE_SPINNER_DOTS    "spinner-dots"     /* 数：一共几个点，默认 8 */
+#define ALGUI_STYLE_SPINNER_RUNNING "spinner-running"  /* 数：0 = 停（停下来就不再要帧） */
+
+/* ---- 浮动提示（algui.toast）：文本就是提示内容，到点自己销毁 ---- */
+#define ALGUI_STYLE_TOAST_DURATION "toast-duration"    /* 数：停留多少毫秒，默认 2600 */
+#define ALGUI_STYLE_TOAST_ANIM     "toast-anim"        /* 数：淡入/淡出多少毫秒，默认 200 */
+/* 在 parent 的右下角弹一条提示；已有提示会**往上叠**（返回新控件，失败返回 NULL）。
+   kind 用于取默认底色：0=信息(深) 1=成功 2=警告 3=错误（可用样式属性覆盖）。 */
+ALG_API alg_widget* ALG_CALL algui_toast_show(alg_widget* parent, const char* text_utf8,
+                                              int32_t kind);
+/* 立刻开始淡出（比如"点了就收"）；不会再回调第二次 */
+ALG_API void ALG_CALL algui_toast_dismiss(alg_widget* widget);
+typedef void (ALG_CALL *algui_toast_close_fn)(alg_widget* widget, void* user);
+/* 开始消失时回调一次（不是销毁后 —— 那时控件已经没了，句柄也失效了） */
+ALG_API void ALG_CALL algui_toast_on_close(alg_widget* widget, algui_toast_close_fn fn, void* user);
+/* 当前还活着几条提示（自检用） */
+ALG_API int32_t ALG_CALL algui_toast_count(alg_widget* parent);
+
+/* ---- 遮罩（algui.overlay）：铺一层半透明底 + 把孩子摆正中间，并吃掉点击 ---- */
+#define ALGUI_STYLE_OVERLAY_MASK "overlay-mask"        /* 色：遮罩色（含 alpha） */
+
+/* ---- 分段控件（algui.segmented）：一排选项 + 一个滑动的"药丸" ---- */
+#define ALGUI_STYLE_SEGMENT_PILL        "segment-pill"          /* 色：选中项的底 */
+#define ALGUI_STYLE_SEGMENT_TEXT        "segment-text"          /* 色：未选中文字 */
+#define ALGUI_STYLE_SEGMENT_TEXT_ACTIVE "segment-text-active"   /* 色：选中文字 */
+#define ALGUI_STYLE_SEGMENT_PAD         "segment-pad"           /* 数：内边距，默认 3 */
+ALG_API int32_t ALG_CALL algui_segmented_add(alg_widget* widget, const char* text_utf8);
+ALG_API int32_t ALG_CALL algui_segmented_selected(alg_widget* widget);
+ALG_API void    ALG_CALL algui_segmented_set_selected(alg_widget* widget, int32_t index);
+ALG_API int32_t ALG_CALL algui_segmented_count(alg_widget* widget);
+typedef void (ALG_CALL *algui_segmented_change_fn)(alg_widget* widget, int32_t index, void* user);
+ALG_API void    ALG_CALL algui_segmented_on_change(alg_widget* widget,
+                                                   algui_segmented_change_fn fn, void* user);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
