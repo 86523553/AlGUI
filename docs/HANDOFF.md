@@ -13,8 +13,8 @@
 | # | 内容 | 状态 |
 |---|---|---|
 | ① | 无边框圆角窗体（DWM 圆角/阴影）+ 客户区拖拽/边缘缩放 + 自绘标题栏 + 窗口动作（最小化/最大化/置顶/关闭） | ✅ 完成（提交 `3d8d5c8`），两平台验证 |
-| ② | 字体分级（`family/weight/italic` 的 ABI setter）+ 文字省略号；用图标字体（Segoe Fluent Icons）当图标 | ⬜ 下一步 |
-| ③ | 滚轮事件投给控件 + `scroll_view` 扩展控件 + 最小可用的行列/网格布局容器 | ⬜ |
+| ② | 字体分级（`family/weight/italic` + `text-ellipsis`）+ 图标字体当图标 | ✅ 完成（提交 `e7d0436`），两平台验证 |
+| ③ | 滚轮事件投给控件 + `scroll_view` 扩展控件 + 最小可用的行列/网格布局容器 | ⬜ 下一步 |
 | ④ | 数据控件：表格 `list_view` + 卡片网格 + 分段控件 + Toast + Spinner + 载入遮罩 | ⬜ |
 
 验收场是新的 `demo/dashboard.cpp`（目标 `algui_dashboard`）：每加一块能力就往里加一排断言，
@@ -261,6 +261,25 @@ XCGUI 是 80 个硬编码 setter）。
 * X11 对等：`_MOTIF_WM_HINTS` 去装饰；拖动有 WM 时走 `_NET_WM_MOVERESIZE`、
   没有（Xvfb）时自己 `XMoveWindow`；最小化/最大化/置顶走 EWMH；关闭走 WM_DELETE_WINDOW。
 
+### 3.8 排版分级（v0.9 ②，提交 `e7d0436`）
+
+"那个 demo 的观感差异主要来自排版"——所以这一层必须能被**样式表**表达。做法：
+
+* 四个新样式属性：`font-family` / `font-weight` / `font-italic` / `text-ellipsis`；
+  `alg_widget_set_font_size` 也改成写 `font-size` 属性（**样式属性是唯一真源**，
+  否则"CSS 改了字号、某个 setter 又把旧值写回去"迟早会发生）
+* `Widget::sync_typography()` 把样式属性落进 `TextStyle`，调用点是
+  `paint_tree`（每个控件绘制前）与 ABI 的 `alg_canvas_draw_text/measure_text` ——
+  两处都要，不然会出现"画的是新字体、量的是旧字体"（自绘控件的几何全靠测量）
+* 省略号：DWrite 的 trimming（**layout** 上的属性，不是 format）+ Pango 的 ellipsize
+  （必须配宽度才生效）；两边都进了排版缓存键
+* 图标字体当图标：`alg_widget_set_font_family(btn, "Segoe Fluent Icons")` + 文本写码位
+  （U+E921/E922/E8BB）——不用素材、任意 DPI 清晰、颜色跟着文字色走。
+  Linux 没有这套字体，示例退回文本符号（—□✕）：**这就是字体分级该有的降级方式**
+* 测试判据用**测量宽度**而不是属性读回（只读回的话，后端把 family 丢掉也能过）。
+  测量要画布，而画布只在 paint 回调里才有 —— 于是用一个"只测量、不绘制"的探针控件：
+  `tests/core/typography_test.cpp` 与 dashboard 自检里各有一套。
+
 ---
 
 ## 4. 真 bug 日志（这一轮会话踩到的，都值得记）
@@ -345,6 +364,22 @@ XCGUI 是 80 个硬编码 setter）。
 24. 自绘标题栏的按钮**必须真的接上窗口动作**：第一版只是打印一行日志 —— "看得见、点不动"
     正是那个 dashboard 项目记过的坑（`Ex_ObjHandleEvent` 漏注册）。现在三个按钮分别调
     `alg_window_minimize / toggle_maximize / request_close`。
+
+### v0.9 ②（排版分级这一轮，提交 e7d0436）
+
+25. **字重的断言别拿"半粗是独立字族名"的字体去测**：Bahnschrift 的 SemiBold 是**独立的
+    字族名**（`Bahnschrift SemiBold`），请求 `DWRITE_FONT_WEIGHT_BOLD` 会回落成 Regular，
+    宽度一点不变 —— 第一版探针就是这么写的，断言失败后才发现测的是**字体的脾气**
+    而不是我们的实现。改用一套真有粗体的字族（雅黑）来测字重。
+26. **拿字符串字面量宏跟 nullptr 比会触发 C4130**（常量地址的逻辑操作）：
+    `#define FOO "x"` 之后 `FOO != nullptr` 是常量表达式。存成
+    `constexpr const char* kFoo = FOO;` 再比。
+27. **正文默认字体也必须按平台给**：Linux 上写 `"Microsoft YaHei UI"` 会被 fontconfig
+    换成默认字体，于是"正文"和"大数字"解析到同一套字，排版探针量不出差异
+    （Linux 回归当场抓到：默认 185.0 = display 185.0）。
+    → `ALGUI_DASH_BODY_FONT_UTF8` 与其它字体名一起由 CMake 按平台注入。
+28. **绝对定位的代价在加宽窗口时立刻现形**：窗口从 960 加宽到 1040 之后，右侧那张卡
+    直接超出窗口。这类问题正是切片 ③ 的布局容器要解决的。
 
 ### v0.8（第二批控件这一轮：18/19/20 三条）
 
