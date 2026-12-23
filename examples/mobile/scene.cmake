@@ -1,0 +1,13 @@
+option(ALGUI_MOBILE_MOTION "Build the 180 motion examples instead of the palette" OFF)
+
+function(algui_mobile_content target)
+  set(base "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+  if(ALGUI_MOBILE_MOTION)
+    target_sources(${target} PRIVATE "${base}/motion.cpp")
+    foreach(set_id RANGE 1 6)
+      target_sources(${target} PRIVATE "${base}/../micro_demo/set_${set_id}.cpp")
+    endforeach()
+  else()
+    target_sources(${target} PRIVATE "${base}/palette.cpp")
+  endif()
+endfunction()

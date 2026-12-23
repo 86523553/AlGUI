@@ -1,0 +1,55 @@
+name: AlGUI
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2022, backend: d2d, flags: '' }
+          - { os: windows-2022, backend: skia, flags: '-DALGUI_BUILD_SHARED=ON -DALGUI_BUILD_DECL=OFF' }
+          - { os: ubuntu-24.04, backend: skia, flags: '-DALGUI_SANITIZERS=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo' }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - if: runner.os == 'Windows' && matrix.backend == 'skia'
+        shell: pwsh
+        run: |
+          $key = 'b7f043e0b1e2a850e702-x86_64-pc-windows-msvc-jpegd-jpege-pdf-textlayout'
+          Invoke-WebRequest "https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-$key.tar.gz" -OutFile skia.tar.gz
+          tar -xzf skia.tar.gz
+          New-Item -ItemType Directory -Force third_party/skia/lib
+          Copy-Item skia-binaries/*.lib,skia-binaries/icudtl.dat third_party/skia/lib/
+      - if: runner.os == 'Linux'
+        run: |
+          sudo bash tools/dev/install_deps_ubuntu.sh
+          sudo apt-get install -y ninja-build xvfb xauth libxcb1-dev
+          bash tools/dev/fetch_skia_linux.sh
+      - run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DALGUI_BACKEND=${{ matrix.backend }} -DBUILD_TESTING=ON ${{ matrix.flags }}
+      - run: cmake --build build/ci --parallel 4
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ctest --test-dir build/ci --no-tests=error --output-on-failure
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build/ci/algui_data_grid.exe --edit --shot build/ci/order.png
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (Test-Path ./build/ci/algui_gallery.exe) {
+            ./build/ci/algui_gallery.exe --demo 43 --shot build/ci/editor.png
+          }
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a ctest --test-dir build/ci --no-tests=error --output-on-failure
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.backend }}
+          path: |
+            build/ci/Testing/Temporary
+            build/ci/*.png

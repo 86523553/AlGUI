@@ -1,0 +1,27 @@
+# Build outputs and local tooling
+build/
+out/
+*.user
+*.aps
+*.APS
+*.ncb
+*.suo
+*.sdf
+*.opendb
+.vs/
+__pycache__/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.exe
+*.dll
+*.png
+*.bmp
+_shots/
+_commit_msg.txt
+!docs/**/*.png
+
+# Platform-specific Skia SDK archives and runtime data
+/third_party/skia/lib/
