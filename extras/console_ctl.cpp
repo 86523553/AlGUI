@@ -87,6 +87,8 @@ struct ConsoleState {
     void* submit_user = nullptr;
     algui_console_activate_fn on_activate = nullptr;
     void* activate_user = nullptr;
+    algui_console_context_menu_fn context_menu = nullptr;
+    void* context_user = nullptr;
     algui_console_stick_fn on_stick = nullptr;
     void* stick_user = nullptr;
 };
@@ -1389,6 +1391,15 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
             }
             return 0;
 
+        case ALG_WE_POINTER_DOWN_RIGHT: {
+            // 右键：只报鼠标窗口坐标给应用弹菜单，不改选区、不触发激活。
+            if (state->context_menu == nullptr) return 0;
+            alg_widget_set_focus(self);
+            const alg_rect body = alg_widget_get_bounds(self);
+            state->context_menu(self, info->x + body.x, info->y + body.y, state->context_user);
+            return 1;
+        }
+
         case ALG_WE_POINTER_DOWN: {
             state->sel_drag = false;
             const alg_rect body = alg_widget_get_bounds(self);
@@ -1983,6 +1994,14 @@ void ALG_CALL algui_console_on_activate(alg_widget widget, algui_console_activat
     if (s == nullptr) return;
     s->on_activate = fn;
     s->activate_user = user;
+}
+
+void ALG_CALL algui_console_on_context_menu(alg_widget widget,
+                                            algui_console_context_menu_fn fn, void* user) {
+    auto* s = console_of(widget);
+    if (s == nullptr) return;
+    s->context_menu = fn;
+    s->context_user = user;
 }
 
 void ALG_CALL algui_console_on_stick_change(alg_widget widget, algui_console_stick_fn fn,
