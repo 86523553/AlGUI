@@ -1300,5 +1300,6 @@
 #define algui_page_host_on_back (alg_plugin_host_api_()->pfn_algui_page_host_on_back)
 #define algui_page_host_on_shown (alg_plugin_host_api_()->pfn_algui_page_host_on_shown)
 #define algui_code_editor_on_cell_activate (alg_plugin_host_api_()->pfn_algui_code_editor_on_cell_activate)
+#define algui_console_on_context_menu (alg_plugin_host_api_()->pfn_algui_console_on_context_menu)
 
 #endif /* ALGUI_ALGUI_PLUGIN_DISPATCH_H */
