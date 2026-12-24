@@ -2,8 +2,8 @@
 //
 //  完全建立在公共纯 C ABI（<algui/algui_decl.h>）之上：
 //    * 不引入任何内部头或 C++ ABI 依赖，静态库与动态库（DLL/.so）同样可用；
-//    * 提供 RAII 生命周期、lambda 命令路由、链式换肤，以及与 algui::Widget /
-//      algui::Button 的无缝衔接。
+//    * 提供 RAII 生命周期、lambda 命令路由、链式换肤，并可直接与 algui::Widget /
+//      algui::Button 配合使用。
 
 #pragma once
 

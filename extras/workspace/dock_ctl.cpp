@@ -349,6 +349,11 @@ bool compact_toolbar_float(alg_widget host) {
            alg_widget_style_number(host, "dock-toolbar-compact-float", 0.f, ALG_STYLE_ANY_STATE) != 0.f;
 }
 
+bool toolbar_wrap_enabled(alg_widget host) {
+    return host != 0 &&
+           alg_widget_style_number(host, "dock-toolbar-wrap", 0.f, ALG_STYLE_ANY_STATE) != 0.f;
+}
+
 float toolbar_h_gap(float card_radius) {
     return card_radius > 0.f ? 4.f : 1.f;
 }
@@ -435,6 +440,66 @@ void collect_toolbar_leaves(const Node& n, std::vector<const Node*>& out) {
     }
     collect_toolbar_leaves(n.children.front(), out);
     collect_toolbar_leaves(n.children.back(), out);
+}
+
+void collect_toolbar_leaves_mut(Node& n, std::vector<Node*>& out) {
+    if (n.children.empty()) {
+        if (strip_height(n) > 0 && n.selected) out.push_back(&n);
+        return;
+    }
+    collect_toolbar_leaves_mut(n.children.front(), out);
+    collect_toolbar_leaves_mut(n.children.back(), out);
+}
+
+float toolbar_row_gap(const Node& row) {
+    const Node* first = &row;
+    while (!first->children.empty()) first = &first->children.front();
+    return std::max(1.f, alg_widget_style_number(first->selected, "dock-toolbar-row-gap",
+                                                 1.f, ALG_STYLE_ANY_STATE));
+}
+
+float wrapped_toolbar_row_height(const Node& row, float avail_w, float h_gap, bool wrap) {
+    const float base_h = strip_height(row);
+    if (!wrap || !row.horizontal || row.children.empty() || base_h <= 0.f || avail_w <= 0.f) {
+        return base_h;
+    }
+    if (toolbar_width(row, h_gap) <= avail_w) return base_h;
+    std::vector<const Node*> leaves;
+    collect_toolbar_leaves(row, leaves);
+    if (leaves.size() <= 1) return base_h;
+    const float r_gap = toolbar_row_gap(row);
+    float total_h = 0.f;
+    float cur_x = 0.f;
+    float cur_h = 0.f;
+    int visual_rows = 0;
+    for (const Node* lf : leaves) {
+        const float w = toolbar_width(*lf, h_gap);
+        const float h = strip_height(*lf);
+        if (cur_h > 0.f && cur_x + h_gap + w > avail_w) {
+            total_h += (visual_rows > 0 ? r_gap : 0.f) + cur_h;
+            ++visual_rows;
+            cur_x = w;
+            cur_h = h;
+        } else {
+            cur_x = (cur_h > 0.f) ? (cur_x + h_gap + w) : w;
+            cur_h = std::max(cur_h, h);
+        }
+    }
+    if (cur_h > 0.f) total_h += (visual_rows > 0 ? r_gap : 0.f) + cur_h;
+    return total_h > 0.f ? total_h : base_h;
+}
+
+alg_rect update_wrapped_subtree_bounds(Node& n) {
+    if (n.children.empty()) return n.rect;
+    const alg_rect a = update_wrapped_subtree_bounds(n.children.front());
+    const alg_rect b = update_wrapped_subtree_bounds(n.children.back());
+    const float x0 = std::min(a.x, b.x);
+    const float y0 = std::min(a.y, b.y);
+    const float x1 = std::max(a.x + a.w, b.x + b.w);
+    const float y1 = std::max(a.y + a.h, b.y + b.h);
+    n.rect = {x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0)};
+    n.divider = {0.f, 0.f, 0.f, 0.f};
+    return n.rect;
 }
 
 alg_widget first_other_toolbar_in_row(const Node& row, alg_widget exclude) {
@@ -573,23 +638,22 @@ void size_content(alg_widget slot, alg_rect body) {
 }
 
 /// 计算停靠树顶部连续工具栏带占用的精确高度（含行间距及下方卡片工作区 3px 间隙；无顶部工具栏时返回 0）。
-float top_toolbar_band_height(const Node& tree, float avail_h, bool satellite, float card_radius) {
+float top_toolbar_band_height(const Node& tree, float avail_w, float avail_h, bool satellite,
+                              float card_radius, bool wrap_toolbars = false) {
     if (satellite || avail_h <= 0.f) return 0.f;
     float y = 0.f;
     float rem = avail_h;
     bool after_toolbar = false;
+    const float h_gap = toolbar_h_gap(card_radius);
     const Node* cur = &tree;
     while (!cur->children.empty() && !cur->horizontal && strip_height(cur->children.front()) > 0.f) {
         float divider_width = 1.f;
         if (after_toolbar) {
-            const Node* first = &cur->children.front();
-            while (!first->children.empty()) first = &first->children.front();
-            divider_width = std::max(1.f, alg_widget_style_number(first->selected, "dock-toolbar-row-gap",
-                                                                 1.f, ALG_STYLE_ANY_STATE));
+            divider_width = toolbar_row_gap(cur->children.front());
         }
         const float handle = std::min(divider_width, rem);
         const float space = std::max(0.f, rem - handle);
-        const float top = strip_height(cur->children.front());
+        const float top = wrapped_toolbar_row_height(cur->children.front(), avail_w, h_gap, wrap_toolbars);
         const float first = std::min(top, space);
         y += first + handle;
         rem = std::max(0.f, space - first);
@@ -606,7 +670,7 @@ float top_toolbar_band_height(const Node& tree, float avail_h, bool satellite, f
 void layout(Node& n, alg_rect rect, bool apply, bool satellite = false, bool after_toolbar = false,
             float frame_inset = 0.f, bool bottom_tabs = false, float card_radius = 0.f,
             const alg_rect* work_override = nullptr, bool compact_float = false,
-            const Dock* shift_dock = nullptr) {
+            const Dock* shift_dock = nullptr, bool wrap_toolbars = false) {
     const bool toolbar_above = !n.children.empty() && !n.horizontal && strip_height(n.children.front()) > 0;
     const bool entering_work = !satellite && after_toolbar && !toolbar_above && strip_height(n) == 0.f;
     if (entering_work && work_override != nullptr) {
@@ -657,12 +721,56 @@ void layout(Node& n, alg_rect rect, bool apply, bool satellite = false, bool aft
     }
     const float length = n.horizontal ? rect.w : rect.h;
     const float h_gap = toolbar_h_gap(card_radius);
+    if (!satellite && wrap_toolbars && fixed_divider(n) && n.horizontal &&
+        toolbar_width(n, h_gap) > rect.w) {
+        std::vector<Node*> leaves;
+        collect_toolbar_leaves_mut(n, leaves);
+        if (leaves.size() > 1) {
+            const float r_gap = toolbar_row_gap(n);
+            std::vector<std::vector<Node*>> vrows;
+            float cur_x = 0.f;
+            for (Node* lf : leaves) {
+                const float w = toolbar_width(*lf, h_gap);
+                if (!vrows.empty() && cur_x + h_gap + w > rect.w) {
+                    vrows.push_back({lf});
+                    cur_x = w;
+                } else if (vrows.empty()) {
+                    vrows.push_back({lf});
+                    cur_x = w;
+                } else {
+                    vrows.back().push_back(lf);
+                    cur_x += h_gap + w;
+                }
+            }
+            float y = 0.f;
+            for (size_t ri = 0; ri < vrows.size(); ++ri) {
+                if (ri > 0) y += r_gap;
+                float row_h = 0.f;
+                for (Node* lf : vrows[ri]) row_h = std::max(row_h, strip_height(*lf));
+                row_h = std::min(row_h, std::max(0.f, rect.h - y));
+                float x = 0.f;
+                for (size_t ci = 0; ci < vrows[ri].size(); ++ci) {
+                    if (ci > 0) x += h_gap;
+                    Node* lf = vrows[ri][ci];
+                    const float rem_w = std::max(0.f, rect.w - x);
+                    const float want_w = toolbar_width(*lf, h_gap);
+                    const float lf_w = (ci + 1 == vrows[ri].size()) ? rem_w : std::min(want_w, rem_w);
+                    const alg_rect lf_r{rect.x + x, rect.y + y, lf_w, std::min(row_h, strip_height(*lf))};
+                    layout(*lf, lf_r, apply, false, false, frame_inset, bottom_tabs, card_radius,
+                           nullptr, false, shift_dock, false);
+                    x += lf_w;
+                }
+                y += row_h;
+            }
+            update_wrapped_subtree_bounds(n);
+            n.rect = rect;
+            n.divider = rect;
+            return;
+        }
+    }
     float divider_width = fixed_divider(n) ? (n.horizontal ? h_gap : 1.f) : kDivider;
     if (after_toolbar && toolbar_above) {
-        const Node* first = &n.children.front();
-        while (!first->children.empty()) first = &first->children.front();
-        divider_width = std::max(1.f, alg_widget_style_number(first->selected, "dock-toolbar-row-gap",
-                                                             1.f, ALG_STYLE_ANY_STATE));
+        divider_width = toolbar_row_gap(n.children.front());
     }
     const float handle = std::min(divider_width, length);
     const float space = length - handle;
@@ -674,8 +782,9 @@ void layout(Node& n, alg_rect rect, bool apply, bool satellite = false, bool aft
             first = std::min(left, std::floor(space * left / (left + right)));
             if (space >= left + right) first = left;
         } else {
-            const float top = strip_height(n.children.front());
-            first = top > 0 ? std::min(top, space) : std::max(0.f, space - strip_height(n.children.back()));
+            const float top = wrapped_toolbar_row_height(n.children.front(), rect.w, h_gap, !satellite && wrap_toolbars);
+            const float bot = wrapped_toolbar_row_height(n.children.back(), rect.w, h_gap, !satellite && wrap_toolbars);
+            first = top > 0 ? std::min(top, space) : std::max(0.f, space - bot);
         }
     }
     auto before = rect, after = rect;
@@ -698,9 +807,9 @@ void layout(Node& n, alg_rect rect, bool apply, bool satellite = false, bool aft
         else n.divider.y += first;
         n.divider.h = handle;
     }
-    layout(n.children[0], before, apply, false, false, frame_inset, bottom_tabs, card_radius, nullptr, false, shift_dock);
+    layout(n.children[0], before, apply, false, false, frame_inset, bottom_tabs, card_radius, nullptr, false, shift_dock, wrap_toolbars);
     layout(n.children[1], after, apply, false, toolbar_above, frame_inset, bottom_tabs, card_radius,
-           toolbar_above ? work_override : nullptr, false, shift_dock);
+           toolbar_above ? work_override : nullptr, false, shift_dock, wrap_toolbars);
 }
 
 void arrange(alg_widget host, Dock& d) {
@@ -716,8 +825,10 @@ void arrange(alg_widget host, Dock& d) {
     r.h = std::max(0.0f, r.h);
     const float card_r = d.home ? 0.f : dock_card_radius(host);
     const float opad = d.home ? 0.f : std::max(0.f, alg_widget_style_number(host, "dock-outer-pad", 0.f, ALG_STYLE_ANY_STATE));
+    const bool wrap_tb = !d.home && toolbar_wrap_enabled(host);
     const float top_tb_h = (!d.home && !d.edge_tabs.empty())
-        ? top_toolbar_band_height(d.tree, std::max(0.f, r.h - opad), false, card_r)
+        ? top_toolbar_band_height(d.tree, std::max(0.f, r.w - 2.f * opad), std::max(0.f, r.h - opad),
+                                  false, card_r, wrap_tb)
         : 0.f;
 
     // 顶部存在停靠工具条时，自动隐藏边栏与抽屉仅占用工具条下方工作区，不覆盖也不挤移顶部工具条
@@ -775,7 +886,7 @@ void arrange(alg_widget host, Dock& d) {
     const float frame_ins = dock_has_frame_border(host) ? 1.f : 0.f;
     const bool compact_fl = d.home != 0 && compact_toolbar_float(host);
     layout(d.tree, tree_r, true, d.home != 0, false, frame_ins, dock_tabs_bottom(host),
-           card_r, top_tb_h > 0.f ? &work_r : nullptr, compact_fl, d.home ? nullptr : &d);
+           card_r, top_tb_h > 0.f ? &work_r : nullptr, compact_fl, d.home ? nullptr : &d, wrap_tb);
     d.flyout_work_rect = work_r;
     if (d.flyout) {
         for (const auto& tab : d.edge_tabs) {
@@ -961,7 +1072,8 @@ void sync_liquid_preview(alg_widget host, Dock& d) {
         return;
     }
     const float card_r = dock_card_radius(host);
-    layout(*d.drag.proposal, d.tree.rect, false, false, false, 0.f, false, card_r);
+    layout(*d.drag.proposal, d.tree.rect, false, false, false, 0.f, false, card_r,
+           nullptr, false, nullptr, toolbar_wrap_enabled(host));
     Node* n = group(*d.drag.proposal, d.drag.body);
     if (!n) {
         if (liq.has_preview && liq.attract.target != 0.0f) {
@@ -1062,7 +1174,8 @@ void propose(alg_widget host, Dock& d, int side, bool outer) {
     }
     insert(*dest, moved, side);
     const float card_r = dock_card_radius(host);
-    layout(candidate, d.tree.rect, false, false, false, 0.f, false, card_r);
+    layout(candidate, d.tree.rect, false, false, false, 0.f, false, card_r,
+           nullptr, false, nullptr, toolbar_wrap_enabled(host));
     drag.proposal = std::move(candidate);
     sync_liquid_preview(host, d);
 }
@@ -1870,7 +1983,8 @@ int32_t ALG_CALL paint_guides(alg_widget self, int32_t event, const alg_widget_e
     alg_rect vis_preview{};
     float att = dock_clamp(d->liquid.attract.value, 0.0f, 1.0f);
     if (d->drag.proposal) {
-        layout(*d->drag.proposal, d->tree.rect, false, false, false, 0.f, false, dock_card_radius(host));
+        layout(*d->drag.proposal, d->tree.rect, false, false, false, 0.f, false, dock_card_radius(host),
+               nullptr, false, nullptr, toolbar_wrap_enabled(host));
         if (Node* n = group(*d->drag.proposal, d->drag.body)) {
             is_toolbar_preview = grip_only(*n) || is_toolbar_drag;
             const alg_rect target_r = is_toolbar_preview ? toolbar_panel(*n, false) : n->rect;
@@ -3450,7 +3564,8 @@ int32_t ALG_CALL algui_dock_indicator_rect(alg_widget host, int32_t side, int32_
 int32_t ALG_CALL algui_dock_preview_rect(alg_widget host, alg_rect* out) {
     Dock* d = dock_of(host);
     if (!d || !out || !d->drag.proposal) return 0;
-    layout(*d->drag.proposal, d->tree.rect, false, false, false, 0.f, false, dock_card_radius(host));
+    layout(*d->drag.proposal, d->tree.rect, false, false, false, 0.f, false, dock_card_radius(host),
+           nullptr, false, nullptr, toolbar_wrap_enabled(host));
     Node* n = group(*d->drag.proposal, d->drag.body);
     if (!n) return 0;
     *out = grip_only(*n) ? toolbar_panel(*n, false) : n->rect;
