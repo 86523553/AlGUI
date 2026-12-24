@@ -277,6 +277,13 @@ void paint_declaration_frame(alg_widget self, CodeEditor& editor, alg_canvas* ca
     const alg_color effective_header_fill = header_fill.a ? header_fill : decl_header_fill(theme, eff_kind);
     float x = bounds.x;
     const float th = editor.metrics.table_row_h;
+    const int next_slot = (row >= 0 && static_cast<size_t>(row) < editor.slots.size())
+        ? editor.slots[static_cast<size_t>(row)] + 1 : -1;
+    const bool has_next_visible_same_table =
+        (row + 1 < static_cast<int>(editor.declarations.size()) &&
+         next_slot >= 0 && next_slot < static_cast<int>(editor.visible.size()) &&
+         editor.visible[static_cast<size_t>(next_slot)] == row + 1 &&
+         editor.declarations[static_cast<size_t>(row + 1)].table == data.table);
     if (dll_span_row(eff_kind)) {
         const float width = declaration_table_width(editor, row);
         if (data.heading) {
@@ -294,8 +301,7 @@ void paint_declaration_frame(alg_widget self, CodeEditor& editor, alg_canvas* ca
         alg_canvas_fill_rect(canvas, &left_bar, rule);
         alg_canvas_fill_rect(canvas, &right_bar, rule);
         alg_canvas_fill_rect(canvas, &top_bar, rule);
-        if (row + 1 == static_cast<int>(editor.declarations.size()) ||
-            editor.declarations[static_cast<size_t>(row + 1)].table != data.table) {
+        if (!has_next_visible_same_table) {
             const alg_rect bottom_bar{x, bounds.y + bounds.h - 1, width + 1, 1};
             alg_canvas_fill_rect(canvas, &bottom_bar, row_sel ? rule_sel : rule_normal);
         }
@@ -352,8 +358,7 @@ void paint_declaration_frame(alg_widget self, CodeEditor& editor, alg_canvas* ca
         const alg_rect top{bounds.x, bounds.y, x - bounds.x, 1};
         alg_canvas_fill_rect(canvas, &top, rule);
     }
-    if (row + 1 == static_cast<int>(editor.declarations.size()) ||
-        editor.declarations[static_cast<size_t>(row + 1)].table != data.table) {
+    if (!has_next_visible_same_table) {
         const alg_rect bottom{bounds.x, bounds.y + bounds.h - 1, x - bounds.x + 1, 1};
         alg_canvas_fill_rect(canvas, &bottom, row_sel ? rule_sel : rule_normal);
     }
