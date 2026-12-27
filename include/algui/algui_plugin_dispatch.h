@@ -1309,5 +1309,6 @@
 #define algui_console_on_link (alg_plugin_host_api_()->pfn_algui_console_on_link)
 #define algui_console_link_at (alg_plugin_host_api_()->pfn_algui_console_link_at)
 #define algui_list_view_on_context_menu (alg_plugin_host_api_()->pfn_algui_list_view_on_context_menu)
+#define algui_code_editor_set_diag_focus (alg_plugin_host_api_()->pfn_algui_code_editor_set_diag_focus)
 
 #endif /* ALGUI_ALGUI_PLUGIN_DISPATCH_H */
