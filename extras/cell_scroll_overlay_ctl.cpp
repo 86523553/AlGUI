@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <new>
@@ -46,6 +48,7 @@ struct CellTipState {
     float       font_size = 11.5f;
 };
 
+
 CellTipState* cell_tip_of(alg_widget w) {
     return static_cast<CellTipState*>(state_of(w, kCellTipMagic));
 }
@@ -57,6 +60,7 @@ int32_t ALG_CALL cell_tip_proc(alg_widget self, int32_t event,
     if (event == ALG_WE_INIT) {
         auto* s = new (raw) CellTipState{};
         s->magic = kCellTipMagic;
+        alg_widget_set_text_wrap(self, 1);
         alg_widget_set_visible(self, 0);
         return 1;
     }
@@ -72,11 +76,8 @@ int32_t ALG_CALL cell_tip_proc(alg_widget self, int32_t event,
         case ALG_WE_PAINT: {
             if (!s->shown || info->canvas == nullptr || s->text.empty()) return 0;
             alg_canvas* cv = info->canvas;
-            // 用画布精确测量并微调渲染宽度，保持起点与单元格原位像素对齐
-            const alg_size ms = alg_canvas_measure_text(cv, self, s->text.c_str(), 10000.0f);
             const float pad_x = 7.0f;
-            const float draw_w = std::max(b.w, std::min(ms.w + pad_x * 2.0f + 4.0f, 480.0f));
-            const alg_rect box{b.x, b.y, draw_w, b.h};
+            const alg_rect box{b.x, b.y, b.w, b.h};
 
             // 阴影偏移 2px。
             const alg_rect sh{box.x + 2.0f, box.y + 2.0f, box.w, box.h};
@@ -88,12 +89,12 @@ int32_t ALG_CALL cell_tip_proc(alg_widget self, int32_t event,
             const alg_rect bar{box.x + 1.0f, box.y + 3.0f, 2.5f, std::max(0.0f, box.h - 6.0f)};
             alg_canvas_fill_round_rect(cv, &bar, 1.2f, alg_color{52, 120, 224, 255});
 
-            const alg_rect tr{box.x + pad_x, box.y + 1.0f,
+            const alg_rect tr{box.x + pad_x, box.y + 2.0f,
                               std::max(0.0f, box.w - pad_x * 2.0f),
-                              std::max(0.0f, box.h - 2.0f)};
+                              std::max(0.0f, box.h - 4.0f)};
             alg_canvas_draw_text_sized(cv, self, s->text.c_str(), &tr,
                                        alg_color{28, 36, 52, 255}, ALG_ALIGN_LEFT,
-                                       ALG_VALIGN_MIDDLE, s->font_size);
+                                       ALG_VALIGN_TOP, s->font_size);
             return 1;
         }
         case ALG_WE_POINTER_LEAVE:
@@ -193,6 +194,7 @@ int32_t ALG_CALL scroll_badge_proc(alg_widget self, int32_t event,
     return 0;
 }
 
+
 } // namespace
 
 int32_t algui_cell_tip_ctl_register_self(alg_engine engine) {
@@ -224,28 +226,87 @@ alg_widget ALG_CALL algui_cell_tip_create(alg_widget parent) {
     return alg_widget_create_ex(parent, ALGUI_CLASS_CELL_TIP, &r);
 }
 
-void ALG_CALL algui_cell_tip_show(alg_widget tip, const alg_rect* anchor_rect,
-                                  const char* text_utf8) {
+void cell_tip_show_impl(alg_widget tip, alg_widget owner, const alg_rect* anchor_rect,
+                        const char* text_utf8) {
     auto* s = cell_tip_of(tip);
     if (s == nullptr || anchor_rect == nullptr || text_utf8 == nullptr || !*text_utf8) {
         algui_cell_tip_hide(tip);
         return;
     }
+    const bool was_shown = s->shown;
     s->anchor = *anchor_rect;
     s->text = text_utf8;
     s->shown = true;
 
-    const float est_w = estimate_utf8_width(text_utf8, s->font_size) + 22.0f;
-    const float w = std::max(anchor_rect->w + 8.0f, std::min(est_w, 460.0f));
-    const float h = std::max(anchor_rect->h, 24.0f);
-
-    // 转成父容器局部坐标
+    const alg_widget tip_parent = alg_widget_parent(tip);
     alg_rect parent_b{};
-    if (alg_widget p = alg_widget_parent(tip); p != 0) parent_b = alg_widget_get_bounds(p);
-    float lx = anchor_rect->x - parent_b.x;
-    float ly = anchor_rect->y - parent_b.y;
-    if (parent_b.w > 0.0f && lx + w > parent_b.w - 4.0f) {
-        lx = std::max(2.0f, parent_b.w - w - 4.0f);
+    if (tip_parent != 0) parent_b = alg_widget_get_bounds(tip_parent);
+
+    // AlGUI 控件 bounds 已是窗口坐标，cell_rect 直接可用，不能再累加祖先偏移。
+    const float ax = anchor_rect->x;
+    const float ay = anchor_rect->y;
+
+    // 限制在 owner（错误列表）的可视宽度内：从单元格（说明列）起点开始，不够则换行。
+    const alg_rect owner_b = (owner != 0) ? alg_widget_get_bounds(owner) : alg_rect{};
+    float limit_left = parent_b.x + 4.0f;
+    float limit_right = parent_b.x + parent_b.w - 4.0f;
+    if (owner_b.w > 0.0f) {
+        const float ol = owner_b.x + 2.0f;
+        const float orr = owner_b.x + owner_b.w - 4.0f;
+        if (orr - ol > 120.0f) {
+            limit_left = std::max(limit_left, ol);
+            limit_right = std::min(limit_right, orr);
+        }
+    }
+    float lx = std::max(limit_left, ax);
+    float max_w = limit_right - lx;
+    if (max_w < 160.0f) {
+        max_w = limit_right - limit_left;
+        lx = limit_left;
+    }
+    max_w = std::max(80.0f, max_w);
+
+    // 先按可用宽度排版，决定换行后的宽高。
+    const alg_window win = alg_widget_window(tip);
+    const float pad_x = 7.0f;
+    const float text_max_w = std::max(40.0f, max_w - pad_x * 2.0f - 4.0f);
+    int32_t lines = 0;
+    float widest = 0.0f;
+    if (win != 0 && alg_window_measure_text_lines(win, tip, text_utf8, text_max_w, &lines, &widest) != 1) {
+        lines = 0;
+    }
+    if (lines <= 0) {
+        const float est = estimate_utf8_width(text_utf8, s->font_size);
+        lines = std::max<int32_t>(1, static_cast<int32_t>(std::ceil(est / std::max(1.0f, text_max_w))));
+        widest = std::min(est, text_max_w);
+    }
+    float w = lines > 1 ? max_w : std::min(max_w, std::max(160.0f, widest + pad_x * 2.0f + 4.0f));
+    w = std::min(max_w, std::max(80.0f, w));
+
+    float content_h = 0.0f;
+    if (win != 0) {
+        const alg_size ms = alg_window_measure_text(win, tip, text_utf8, std::max(40.0f, w - pad_x * 2.0f - 4.0f));
+        content_h = ms.h;
+    }
+    if (content_h <= 0.0f) content_h = lines * (s->font_size * 1.5f);
+    const float h = std::max(anchor_rect->h, content_h + 10.0f);
+
+    // 垂直方向：默认贴在单元格下方；下方放不下就翻到单元格上方。
+    float ly = ay;
+    const float bottom_limit = (owner_b.h > 0.0f) ? (owner_b.y + owner_b.h - 4.0f)
+                                                   : (parent_b.y + parent_b.h - 4.0f);
+    const float top_limit = (owner_b.h > 0.0f) ? (owner_b.y + 2.0f) : (parent_b.y + 2.0f);
+    if (ly + h > bottom_limit) {
+        const float above = ay - h - 2.0f;
+        if (above >= top_limit) ly = above;
+        else ly = std::max(top_limit, bottom_limit - h);
+    }
+
+    // 移动前清掉旧位置，避免残留上一帧提示。
+    if (was_shown) {
+        const alg_rect ob = alg_widget_get_bounds(tip);
+        const alg_rect old_local{0.0f, 0.0f, ob.w, ob.h};
+        alg_widget_invalidate_rect(tip, &old_local);
     }
     const alg_rect nb{lx, ly, w, h};
     alg_widget_set_bounds(tip, &nb);
@@ -253,7 +314,12 @@ void ALG_CALL algui_cell_tip_show(alg_widget tip, const alg_rect* anchor_rect,
     alg_widget_invalidate(tip);
 }
 
-int32_t ALG_CALL algui_cell_tip_show_if_overflow(alg_widget tip, alg_widget /*owner*/,
+void ALG_CALL algui_cell_tip_show(alg_widget tip, const alg_rect* anchor_rect,
+                                  const char* text_utf8) {
+    cell_tip_show_impl(tip, 0, anchor_rect, text_utf8);
+}
+
+int32_t ALG_CALL algui_cell_tip_show_if_overflow(alg_widget tip, alg_widget owner,
                                                  const alg_rect* anchor_rect,
                                                  const char* text_utf8, float pad_x) {
     auto* s = cell_tip_of(tip);
@@ -264,7 +330,7 @@ int32_t ALG_CALL algui_cell_tip_show_if_overflow(alg_widget tip, alg_widget /*ow
     const float avail = anchor_rect->w - pad_x * 2.0f;
     const float est_w = estimate_utf8_width(text_utf8, s->font_size);
     if (est_w > avail + 1.0f) {
-        algui_cell_tip_show(tip, anchor_rect, text_utf8);
+        cell_tip_show_impl(tip, owner, anchor_rect, text_utf8);
         return 1;
     }
     algui_cell_tip_hide(tip);
@@ -275,9 +341,11 @@ void ALG_CALL algui_cell_tip_hide(alg_widget tip) {
     auto* s = cell_tip_of(tip);
     if (s == nullptr) return;
     if (s->shown) {
+        const alg_rect ob = alg_widget_get_bounds(tip);
+        const alg_rect old_local{0.0f, 0.0f, ob.w, ob.h};
+        alg_widget_invalidate_rect(tip, &old_local);
         s->shown = false;
         alg_widget_set_visible(tip, 0);
-        alg_widget_invalidate(tip);
     }
 }
 
