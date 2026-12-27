@@ -946,6 +946,10 @@ public:
         algui_tree_on_activate(handle_, fn, user);
         return *this;
     }
+    Tree& on_double_click(algui_tree_activate_fn fn, void* user = nullptr) {
+        algui_tree_on_double_click(handle_, fn, user);
+        return *this;
+    }
 };
 
 class StatusBar : public WidgetApi<StatusBar> {
