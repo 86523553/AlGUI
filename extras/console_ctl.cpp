@@ -9,6 +9,7 @@
 #include "shared/widget_access.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -76,7 +77,21 @@ struct ConsoleState {
     int32_t sel_anchor_off = 0;     ///< 选区锚点在行正文里的 UTF-8 字节偏移
     int32_t sel_focus_off = 0;      ///< 选区焦点在行正文里的 UTF-8 字节偏移
     bool    sel_drag = false;       ///< 按住左键拖选中
+    bool    sel_dragged = false;    ///< 本次按下后是否真的拖动过（没拖 = 单击整行选中）
+    bool    sel_shift = false;      ///< 本次按下时是否带 Shift
     int32_t stick = 1;              ///< 缓存的"是否贴底"（用来判变化时发回调）
+    // 链接（URL / 绝对路径）悬停与点击状态
+    bool    hover_link = false;     ///< 指针是否停在链接上
+    int32_t hover_link_row = -1;
+    int32_t hover_link_start = 0;
+    int32_t hover_link_end = 0;
+    int32_t hover_link_kind = 0;
+    float   hover_wx = 0.0f;        ///< 指针窗口坐标（提示框定位用）
+    float   hover_wy = 0.0f;
+    bool    press_link = false;     ///< 左键按在链接上，松开时复制/打开
+    int32_t press_link_kind = 0;
+    int32_t press_link_ctrl = 0;
+    std::string press_link_target;
     // 输入行（内嵌 algui.edit_box 孩子 —— "控件即部件"）
     alg_widget input =  0;
     int32_t input_tried = 0;        ///< 只尝试建一次（关掉再打开时复位）
@@ -91,6 +106,8 @@ struct ConsoleState {
     void* context_user = nullptr;
     algui_console_stick_fn on_stick = nullptr;
     void* stick_user = nullptr;
+    algui_console_link_fn on_link = nullptr;
+    void* link_user = nullptr;
 };
 
 ConsoleState* console_of(alg_widget widget) {
@@ -138,6 +155,124 @@ std::string_view console_sender_view(const ConsoleState& s, const ConsoleRow& r)
     const size_t room = s.arena.size() - off;
     const size_t n = static_cast<size_t>(r.name_len);
     return std::string_view(s.arena.data() + off, n < room ? n : room);
+}
+
+/// 行内链接片段：正文里的 [start, end) 字节范围 + 种类（URL / 绝对路径）。
+struct ConsoleLinkSpan {
+    int32_t start = 0;
+    int32_t end = 0;
+    int32_t kind = 0;
+};
+
+bool console_ascii_ci_at(std::string_view s, size_t pos, const char* lit) {
+    const size_t n = std::strlen(lit);
+    if (pos + n > s.size()) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char a = static_cast<unsigned char>(s[pos + i]);
+        unsigned char b = static_cast<unsigned char>(lit[i]);
+        if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<unsigned char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+bool console_utf8_punct_at(std::string_view s, size_t i) {
+    static const char* const kPuncts[] = {"，", "。", "；", "：", "、", "）", "】", "》", "」", "”", "’", "！", "？"};
+    for (const char* p : kPuncts) {
+        const size_t n = std::strlen(p);
+        if (i + n <= s.size() && s.compare(i, n, p) == 0) return true;
+    }
+    return false;
+}
+
+/// 扫描一行正文里的 URL 与 Windows 绝对路径（盘符路径 / UNC），按出现顺序返回。
+std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
+    std::vector<ConsoleLinkSpan> out;
+    const size_t n = body.size();
+    auto add = [&](size_t a, size_t b, int32_t kind) {
+        while (b > a) {
+            const char c = body[b - 1];
+            if (c == '.' || c == ',' || c == ';' || c == ':' || c == '!' || c == '?' || c == ')' ||
+                c == ']' || c == '}' || c == '"' || c == '\'') {
+                --b;
+            } else {
+                break;
+            }
+        }
+        if (kind == ALGUI_CONSOLE_LINK_URL && b - a < 9) return;
+        if (kind == ALGUI_CONSOLE_LINK_PATH && b - a < 3) return;
+        out.push_back(ConsoleLinkSpan{static_cast<int32_t>(a), static_cast<int32_t>(b), kind});
+    };
+    auto is_path_start = [&](size_t i) -> bool {
+        if (i + 2 < n && std::isalpha(static_cast<unsigned char>(body[i])) && body[i + 1] == ':' &&
+            (body[i + 2] == '\\' || body[i + 2] == '/')) {
+            return true;
+        }
+        return i + 1 < n && body[i] == '\\' && body[i + 1] == '\\';
+    };
+    size_t i = 0;
+    while (i < n) {
+        const unsigned char c = static_cast<unsigned char>(body[i]);
+        if (c == '"' || c == '\'') {
+            const size_t close = body.find(static_cast<char>(c), i + 1);
+            if (close != std::string_view::npos && close > i + 1) {
+                const std::string_view inner = body.substr(i + 1, close - i - 1);
+                if (console_ascii_ci_at(inner, 0, "http://") || console_ascii_ci_at(inner, 0, "https://")) {
+                    out.push_back(ConsoleLinkSpan{static_cast<int32_t>(i + 1), static_cast<int32_t>(close),
+                                                  ALGUI_CONSOLE_LINK_URL});
+                    i = close + 1;
+                    continue;
+                }
+                bool pth = inner.size() >= 3 &&
+                           ((std::isalpha(static_cast<unsigned char>(inner[0])) && inner[1] == ':' &&
+                             (inner[2] == '\\' || inner[2] == '/')) ||
+                            (inner[0] == '\\' && inner[1] == '\\'));
+                if (pth) {
+                    out.push_back(ConsoleLinkSpan{static_cast<int32_t>(i + 1), static_cast<int32_t>(close),
+                                                  ALGUI_CONSOLE_LINK_PATH});
+                    i = close + 1;
+                    continue;
+                }
+            }
+        }
+        const bool prev_ok = i == 0 || !(std::isalnum(static_cast<unsigned char>(body[i - 1])) ||
+                                         body[i - 1] == '_' || body[i - 1] == '/' || body[i - 1] == '.');
+        if (prev_ok && (console_ascii_ci_at(body, i, "http://") || console_ascii_ci_at(body, i, "https://"))) {
+            size_t j = i;
+            while (j < n) {
+                const unsigned char d = static_cast<unsigned char>(body[j]);
+                if (d <= 0x20 || d == '"' || d == '\'' || d == '<' || d == '>' || d == '`' || d >= 0x80) break;
+                ++j;
+            }
+            const size_t before = out.size();
+            add(i, j, ALGUI_CONSOLE_LINK_URL);
+            if (out.size() > before) {
+                i = j;
+                continue;
+            }
+        }
+        if (prev_ok && is_path_start(i)) {
+            size_t j = i;
+            while (j < n) {
+                const unsigned char d = static_cast<unsigned char>(body[j]);
+                if (d <= 0x20 || d == '"' || d == '\'' || d == '<' || d == '>' || d == '|' || d == '*' ||
+                    d == '?') {
+                    break;
+                }
+                if (d >= 0x80 && console_utf8_punct_at(body, j)) break;
+                ++j;
+            }
+            const size_t before = out.size();
+            add(i, j, ALGUI_CONSOLE_LINK_PATH);
+            if (out.size() > before) {
+                i = j;
+                continue;
+            }
+        }
+        ++i;
+    }
+    return out;
 }
 
 int32_t copy_console_field(std::string_view v, char* buf, int32_t cap) {
@@ -808,6 +943,32 @@ bool console_hit_char(alg_widget self, const ConsoleState& s, const ConsoleLayou
     return true;
 }
 
+/// 窗口坐标命中链接：返回行号 / 种类 / 目标文本。
+bool console_link_at(alg_widget self, const ConsoleState& s, const ConsoleLayout& geo, float wx,
+                     float wy, int32_t* out_row, int32_t* out_kind, std::string* out_target) {
+    if (console_msg_style(self, s).bubble) return false;
+    int32_t row = -1;
+    int32_t off = 0;
+    if (!console_hit_char(self, s, geo, wx, wy, &row, &off)) return false;
+    if (row < 0 || row >= s.count) return false;
+    const ConsoleRow& r = console_row_at(s, row);
+    if (r.separator != 0) return false;
+    const std::string_view body = console_text_view(s, r);
+    const std::vector<ConsoleLinkSpan> links = console_scan_links(body);
+    for (const auto& l : links) {
+        if (off >= l.start && off < l.end) {
+            if (out_row != nullptr) *out_row = row;
+            if (out_kind != nullptr) *out_kind = l.kind;
+            if (out_target != nullptr) {
+                *out_target = std::string(body.substr(static_cast<size_t>(l.start),
+                                                      static_cast<size_t>(l.end - l.start)));
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 /// 字符级选区转换成导出文本（按字符片段复制，跨行时行间补 '\n'）。
 int32_t console_build_sel_text(const ConsoleState& s, char* buf, int32_t cap, int32_t* out_rows) {
     if (out_rows != nullptr) *out_rows = 0;
@@ -1064,6 +1225,106 @@ void console_paint_char_selection(alg_canvas* canvas, alg_widget self, const Con
     }
 }
 
+/// 含链接的行：按视觉行切段绘制，链接片段用链接色 + 下划线。
+void console_paint_row_links(alg_canvas* canvas, alg_widget self, const ConsoleState& s, int32_t index,
+                             const alg_rect& row_rect, float text_x, float text_w, std::string_view body,
+                             alg_color base, const std::vector<ConsoleLinkSpan>& links, int32_t state) {
+    const std::vector<ConsoleTextLine> lines = console_text_lines(canvas, self, body, text_w);
+    if (lines.empty()) {
+        const std::string tmp(body);
+        alg_rect pr{text_x, row_rect.y, text_w, row_rect.h};
+        alg_canvas_draw_text(canvas, self, tmp.c_str(), &pr, base, ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
+        return;
+    }
+    const int32_t engine_lines = console_wrapped_lines(canvas, self, body, text_w, nullptr);
+    const float per = row_rect.h / static_cast<float>(engine_lines > 0 ? engine_lines : 1);
+    const alg_color link_c = alg_widget_style_color(self, ALGUI_STYLE_HYPERLINK_COLOR,
+                                                    alg_color{96, 165, 250, 255}, state);
+    const alg_color link_hover = alg_widget_style_color(self, ALGUI_STYLE_HYPERLINK_HOVER_COLOR,
+                                                        alg_color{132, 194, 255, 255}, state);
+    for (size_t k = 0; k < lines.size(); ++k) {
+        const ConsoleTextLine& ln = lines[k];
+        const float ly = row_rect.y + static_cast<float>(k) * per;
+        std::vector<int32_t> cuts;
+        cuts.push_back(ln.start);
+        cuts.push_back(ln.end);
+        for (const auto& l : links) {
+            if (l.end <= ln.start || l.start >= ln.end) continue;
+            cuts.push_back(std::max(l.start, ln.start));
+            cuts.push_back(std::min(l.end, ln.end));
+        }
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        for (size_t ci = 0; ci + 1 < cuts.size(); ++ci) {
+            const int32_t a = cuts[ci];
+            const int32_t b = cuts[ci + 1];
+            if (b <= a) continue;
+            int link_idx = -1;
+            for (size_t li = 0; li < links.size(); ++li) {
+                if (links[li].start <= a && links[li].end >= b) {
+                    link_idx = static_cast<int>(li);
+                    break;
+                }
+            }
+            const std::string part(body.substr(static_cast<size_t>(a), static_cast<size_t>(b - a)));
+            const float x = text_x + console_part_w(canvas, self,
+                                                    body.substr(static_cast<size_t>(ln.start),
+                                                                static_cast<size_t>(a - ln.start)));
+            const float w = console_part_w(canvas, self, part);
+            const bool hovered = link_idx >= 0 && index == s.hover_link_row &&
+                                 links[static_cast<size_t>(link_idx)].start == s.hover_link_start &&
+                                 links[static_cast<size_t>(link_idx)].end == s.hover_link_end;
+            alg_color c = base;
+            if (link_idx >= 0) c = hovered ? link_hover : link_c;
+            alg_rect pr{x, ly, w + 2.0f, per};
+            alg_canvas_draw_text(canvas, self, part.c_str(), &pr, c, ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
+            if (link_idx >= 0) {
+                alg_rect ur{x, ly + per - 1.5f, w, 1.0f};
+                alg_canvas_fill_rect(canvas, &ur, c);
+            }
+        }
+    }
+}
+
+/// 链接悬停提示：跟随指针，靠近底部时翻到指针上方，始终限制在控件范围内。
+void console_paint_link_tooltip(alg_canvas* canvas, alg_widget self, const ConsoleState& s,
+                                const alg_rect& body, int32_t state) {
+    if (!s.hover_link || s.hover_link_row < 0 || s.hover_link_row >= s.count) return;
+    const ConsoleRow& r = console_row_at(s, s.hover_link_row);
+    const std::string_view bv = console_text_view(s, r);
+    if (s.hover_link_start < 0 || s.hover_link_end > static_cast<int32_t>(bv.size()) ||
+        s.hover_link_end <= s.hover_link_start) {
+        return;
+    }
+    const std::string target(bv.substr(static_cast<size_t>(s.hover_link_start),
+                                       static_cast<size_t>(s.hover_link_end - s.hover_link_start)));
+    const std::string hint = (s.hover_link_kind == ALGUI_CONSOLE_LINK_PATH)
+                                 ? std::string("左键复制路径  Ctrl+左键在资源管理器中打开")
+                                 : std::string("左键复制链接  Ctrl+左键打开");
+    const float fs = style_num(self, ALG_STYLE_FONT_SIZE, 13.0f);
+    const float line_h = fs + 6.0f;
+    const float box_w = std::max(console_part_w(canvas, self, target), console_part_w(canvas, self, hint)) +
+                        22.0f;
+    const float box_h = line_h * 2.0f + 12.0f;
+    float x = s.hover_wx + 14.0f;
+    float y = s.hover_wy + 18.0f;
+    if (x + box_w > body.x + body.w - 4.0f) x = body.x + body.w - 4.0f - box_w;
+    if (x < body.x + 4.0f) x = body.x + 4.0f;
+    if (y + box_h > body.y + body.h - 4.0f) y = s.hover_wy - 8.0f - box_h;
+    if (y < body.y + 4.0f) y = body.y + 4.0f;
+    const alg_rect box{x, y, box_w, box_h};
+    alg_canvas_push_clip_rect(canvas, &body);
+    alg_canvas_fill_round_rect(canvas, &box, 6.0f, alg_color{43, 46, 56, 245});
+    alg_canvas_stroke_round_rect(canvas, &box, 6.0f, alg_color{78, 86, 102, 255}, 1.0f);
+    const alg_color c1 = alg_widget_style_color(self, ALG_STYLE_TEXT_COLOR, alg_color{232, 235, 242, 255}, state);
+    const alg_color c2 = alg_color{148, 158, 174, 255};
+    const alg_rect tr1{box.x + 11.0f, box.y + 6.0f, box.w - 22.0f, line_h};
+    const alg_rect tr2{box.x + 11.0f, box.y + 6.0f + line_h, box.w - 22.0f, line_h};
+    alg_canvas_draw_text(canvas, self, target.c_str(), &tr1, c1, ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
+    alg_canvas_draw_text(canvas, self, hint.c_str(), &tr2, c2, ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
+    alg_canvas_pop_clip(canvas);
+}
+
 /// 一行的绘制：底色（选中 > 悬停）→ 时间戳（右对齐到 gutter 右缘）→ 正文（级别色）。
 /// alg_canvas_draw_text 一次一色、字体只认控件自己 ⇒ 一行最多两次 draw_text。
 void console_paint_row(alg_canvas* canvas, alg_widget self, ConsoleState& s, int32_t index,
@@ -1195,9 +1456,15 @@ void console_paint_row(alg_canvas* canvas, alg_widget self, ConsoleState& s, int
         console_paint_char_selection(canvas, self, s, index, row_rect, text_w, text_x, body, sc);
     }
     const alg_color bc = console_level_color(self, r.level, state);
-    const std::string tmp(body);
+    const std::vector<ConsoleLinkSpan> links = console_scan_links(body);
     alg_canvas_push_clip_rect(canvas, &br);
-    alg_canvas_draw_text(canvas, self, tmp.c_str(), &br, bc, ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
+    if (links.empty()) {
+        const std::string tmp(body);
+        alg_canvas_draw_text(canvas, self, tmp.c_str(), &br, bc, ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
+    } else {
+        console_paint_row_links(canvas, self, s, index, row_rect, text_x, text_w, body, bc, links,
+                                state);
+    }
     alg_canvas_pop_clip(canvas);
 }
 
@@ -1227,6 +1494,13 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
         fresh->hover = -1;
         fresh->sel_anchor = -1;
         fresh->sel_focus = -1;
+        fresh->sel_dragged = false;
+        fresh->sel_shift = false;
+        fresh->hover_link = false;
+        fresh->hover_link_row = -1;
+        fresh->press_link = false;
+        fresh->on_link = nullptr;
+        fresh->link_user = nullptr;
         fresh->stick = 1;
         fresh->input = 0;
         fresh->input_tried = 0;
@@ -1296,6 +1570,7 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                 }
                 alg_canvas_pop_clip(canvas);
             }
+            console_paint_link_tooltip(canvas, self, *state, body, widx);
 
             // 滚动条限制在日志区内，避免覆盖输入行。布局按基准宽度预留空间，悬停时只改变绘制宽度。
             const alg_color bar_c = alg_widget_style_color(self, ALGUI_STYLE_SCROLLBAR_COLOR,
@@ -1348,6 +1623,7 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                     if (hit_row != state->sel_focus || hit_off != state->sel_focus_off) {
                         state->sel_focus = hit_row;
                         state->sel_focus_off = hit_off;
+                        state->sel_dragged = true;
                         alg_widget_invalidate(self);
                     }
                 }
@@ -1374,6 +1650,44 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                 state->hover = h;
                 redraw = true;
             }
+            // 链接悬停：记录目标与指针窗口坐标（提示框跟随鼠标）
+            bool link_hit = false;
+            int32_t link_row = -1;
+            int32_t link_kind = 0;
+            std::string link_target;
+            if (geo.log.w > 0.0f && geo.log.h > 0.0f && lx >= geo.log.x && lx <= geo.log.x + geo.log.w &&
+                ly >= geo.log.y && ly <= geo.log.y + geo.log.h) {
+                link_hit = console_link_at(self, *state, geo, lx, ly, &link_row, &link_kind, &link_target);
+            }
+            if (link_hit) {
+                const std::string_view body = console_text_view(*state, console_row_at(*state, link_row));
+                int32_t ls = 0, le = 0;
+                for (const auto& l : console_scan_links(body)) {
+                    if (link_target.size() == static_cast<size_t>(l.end - l.start) &&
+                        body.substr(static_cast<size_t>(l.start), static_cast<size_t>(l.end - l.start)) ==
+                            link_target) {
+                        ls = l.start;
+                        le = l.end;
+                        break;
+                    }
+                }
+                if (!state->hover_link || state->hover_link_row != link_row ||
+                    state->hover_link_start != ls || state->hover_link_end != le) {
+                    redraw = true;
+                }
+                state->hover_link = true;
+                state->hover_link_row = link_row;
+                state->hover_link_start = ls;
+                state->hover_link_end = le;
+                state->hover_link_kind = link_kind;
+                state->hover_wx = lx;
+                state->hover_wy = ly;
+                redraw = true;   // 提示框跟随鼠标
+            } else if (state->hover_link) {
+                state->hover_link = false;
+                state->hover_link_row = -1;
+                redraw = true;
+            }
             if (redraw) alg_widget_invalidate(self);
             return 1;
         }
@@ -1389,6 +1703,13 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                 state->hover = -1;
                 alg_widget_invalidate(self);
             }
+            if (state->hover_link || state->press_link) {
+                state->hover_link = false;
+                state->hover_link_row = -1;
+                state->press_link = false;
+                state->press_link_target.clear();
+                alg_widget_invalidate(self);
+            }
             return 0;
 
         case ALG_WE_POINTER_DOWN_RIGHT: {
@@ -1402,6 +1723,10 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
 
         case ALG_WE_POINTER_DOWN: {
             state->sel_drag = false;
+            state->sel_dragged = false;
+            state->sel_shift = info->shift != 0;
+            state->press_link = false;
+            state->press_link_target.clear();
             const alg_rect body = alg_widget_get_bounds(self);
             ConsoleLayout geo{};
             console_layout(nullptr, self, *state, body, &geo);
@@ -1430,6 +1755,37 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
             // 行选中（整行级）：点 = 锚定并设焦点；Shift+点 = 从锚点扩到焦点端
             const float lx = info->x + body.x;
             const float ly = info->y + body.y;
+            // 链接优先：左键按在链接上 → 松开时复制目标；Ctrl+左键 → 打开
+            {
+                int32_t link_row = -1;
+                int32_t link_kind = 0;
+                std::string link_target;
+                if (geo.log.w > 0.0f && geo.log.h > 0.0f && lx >= geo.log.x &&
+                    lx <= geo.log.x + geo.log.w && ly >= geo.log.y && ly <= geo.log.y + geo.log.h &&
+                    console_link_at(self, *state, geo, lx, ly, &link_row, &link_kind, &link_target)) {
+                    state->press_link = true;
+                    state->press_link_kind = link_kind;
+                    state->press_link_ctrl = info->ctrl != 0 ? 1 : 0;
+                    state->press_link_target = std::move(link_target);
+                    state->hover_link = true;
+                    state->hover_link_row = link_row;
+                    state->hover_link_kind = link_kind;
+                    state->hover_wx = lx;
+                    state->hover_wy = ly;
+                    const std::string_view bv = console_text_view(*state, console_row_at(*state, link_row));
+                    for (const auto& l : console_scan_links(bv)) {
+                        if (state->press_link_target.size() == static_cast<size_t>(l.end - l.start) &&
+                            bv.substr(static_cast<size_t>(l.start), static_cast<size_t>(l.end - l.start)) ==
+                                state->press_link_target) {
+                            state->hover_link_start = l.start;
+                            state->hover_link_end = l.end;
+                            break;
+                        }
+                    }
+                    alg_widget_invalidate(self);
+                    return 1;
+                }
+            }
             // 复制按钮优先于整行选择。
             {
                 const bool on = style_num(self, ALGUI_STYLE_CONSOLE_COPY_BTN, 0.0f) > 0.5f;
@@ -1513,8 +1869,33 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
         }
 
         case ALG_WE_POINTER_UP:
+            if (state->press_link) {
+                state->press_link = false;
+                const std::string target = state->press_link_target;
+                const int32_t kind = state->press_link_kind;
+                const bool ctrl = state->press_link_ctrl != 0 || info->ctrl != 0;
+                state->press_link_target.clear();
+                if (!target.empty()) {
+                    if (ctrl) {
+                        if (state->on_link != nullptr) state->on_link(self, kind, target.c_str(), state->link_user);
+                    } else if (alg_window w = alg_widget_window(self)) {
+                        alg_clipboard_set_text(w, target.c_str());
+                    }
+                }
+                alg_widget_invalidate(self);
+                return 1;
+            }
             if (state->sel_drag) {
                 state->sel_drag = false;
+                // 单击（没有拖动、没有按 Shift）= 整行选中
+                if (!state->sel_dragged && !state->sel_shift && state->sel_anchor >= 0 &&
+                    state->sel_anchor == state->sel_focus) {
+                    const int32_t len = static_cast<int32_t>(
+                        console_text_view(*state, console_row_at(*state, state->sel_anchor)).size());
+                    state->sel_anchor_off = 0;
+                    state->sel_focus_off = len;
+                }
+                alg_widget_invalidate(self);
                 return 1;
             }
             state->vp.release_bar_press();
@@ -1631,6 +2012,20 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
             return 1;
         }
 
+        case ALG_WE_CURSOR_QUERY: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            ConsoleLayout geo{};
+            console_layout(nullptr, self, *state, body, &geo);
+            const float wx = info->x + body.x;
+            const float wy = info->y + body.y;
+            if (geo.log.w > 0.0f && geo.log.h > 0.0f && wx >= geo.log.x && wx <= geo.log.x + geo.log.w &&
+                wy >= geo.log.y && wy <= geo.log.y + geo.log.h &&
+                console_link_at(self, *state, geo, wx, wy, nullptr, nullptr, nullptr)) {
+                return ALG_CURSOR_HAND;
+            }
+            return 0;
+        }
+
         default:
             return 0;
     }
@@ -1671,6 +2066,11 @@ void ALG_CALL algui_console_clear(alg_widget widget) {
     s->sel_anchor_off = 0;
     s->sel_focus_off = 0;
     s->sel_drag = false;
+    s->sel_dragged = false;
+    s->hover_link = false;
+    s->hover_link_row = -1;
+    s->press_link = false;
+    s->press_link_target.clear();
     s->vp.y = 0.0f;
     s->vp.content_h = 0.0f;
     console_sync_stick(widget, *s);
@@ -1948,6 +2348,34 @@ void ALG_CALL algui_console_select_all(alg_widget widget) {
             console_text_view(*s, console_row_at(*s, s->count - 1)).size());
     }
     alg_widget_invalidate(widget);
+}
+
+void ALG_CALL algui_console_on_link(alg_widget widget, algui_console_link_fn fn, void* user) {
+    auto* s = console_of(widget);
+    if (s == nullptr) return;
+    s->on_link = fn;
+    s->link_user = user;
+}
+
+int32_t ALG_CALL algui_console_link_at(alg_widget widget, float x, float y, char* buf, int32_t cap) {
+    auto* s = console_of(widget);
+    if (s == nullptr) return -1;
+    const alg_rect body = alg_widget_get_bounds(widget);
+    ConsoleLayout geo{};
+    console_layout(nullptr, widget, *s, body, &geo);
+    int32_t kind = 0;
+    std::string target;
+    if (!console_link_at(widget, *s, geo, x, y, nullptr, &kind, &target)) return -1;
+    if (buf != nullptr && cap > 0) {
+        const int32_t n = static_cast<int32_t>(target.size());
+        if (cap > n) {
+            std::memcpy(buf, target.data(), target.size());
+            buf[n] = '\0';
+        } else {
+            buf[0] = '\0';
+        }
+    }
+    return kind;
 }
 
 int32_t ALG_CALL algui_console_copy(alg_widget widget) {
