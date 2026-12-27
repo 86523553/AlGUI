@@ -326,7 +326,7 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
             if (valid_domain_at(i, &e)) {
                 *kind = ALGUI_CONSOLE_LINK_URL;
                 *out_end = extend_url_tail(e);
-                return *out_end > e;
+                return *out_end > i;
             }
         }
         // IPv4（四段数字，可带 :端口/路径）
@@ -335,7 +335,7 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
             if (valid_ipv4_at(i, &e)) {
                 *kind = ALGUI_CONSOLE_LINK_URL;
                 *out_end = extend_url_tail(e);
-                return *out_end > e;
+                return *out_end > i;
             }
         }
         // 裸域名（常见 TLD）
@@ -346,7 +346,7 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
                 if (e == n || body[e] == ':' || body[e] == '/' || body[e] == '?' || body[e] == '#') {
                     *kind = ALGUI_CONSOLE_LINK_URL;
                     *out_end = extend_url_tail(e);
-                    return *out_end > e;
+                    return *out_end > i;
                 }
             }
         }
