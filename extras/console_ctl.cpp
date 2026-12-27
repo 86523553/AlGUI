@@ -186,7 +186,26 @@ bool console_utf8_punct_at(std::string_view s, size_t i) {
     return false;
 }
 
-/// 扫描一行正文里的 URL 与 Windows 绝对路径（盘符路径 / UNC），按出现顺序返回。
+/// 常见顶级域名（仅用于识别裸域名，如 baidu.com）。
+bool console_known_tld(std::string_view tld) {
+    static const char* const kTlds[] = {
+        "com", "net", "org", "cn", "io", "dev", "app", "ai", "co", "me", "tv", "cc", "info", "biz",
+        "top", "xyz", "site", "online", "tech", "cloud", "gov", "edu", "mil", "int", "hk", "tw", "jp",
+        "kr", "uk", "de", "fr", "ru", "us", "ca", "au", "sg", "my", "vn", "th", "in", "br", "nl", "se",
+        "no", "ch", "it", "es", "pl", "eu", "asia", "mobi", "pro", "name", "vip", "win", "club", "shop",
+        "store", "live", "news", "blog", "wiki", "link", "la", "gg", "sh", "fm", "im", "one", "work"};
+    for (const char* t : kTlds) {
+        if (tld.size() == std::strlen(t) && console_ascii_ci_at(tld, 0, t)) return true;
+    }
+    return false;
+}
+
+bool console_ascii_alpha(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+bool console_ascii_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+/// 扫描一行正文里的 URL（带协议 / www. / 裸域名 / IPv4）与 Windows 绝对路径（盘符 / UNC）。
 std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
     std::vector<ConsoleLinkSpan> out;
     const size_t n = body.size();
@@ -200,7 +219,7 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
                 break;
             }
         }
-        if (kind == ALGUI_CONSOLE_LINK_URL && b - a < 9) return;
+        if (kind == ALGUI_CONSOLE_LINK_URL && b - a < 4) return;
         if (kind == ALGUI_CONSOLE_LINK_PATH && b - a < 3) return;
         out.push_back(ConsoleLinkSpan{static_cast<int32_t>(a), static_cast<int32_t>(b), kind});
     };
@@ -211,6 +230,128 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
         }
         return i + 1 < n && body[i] == '\\' && body[i + 1] == '\\';
     };
+    auto prev_url_ok = [&](size_t i) -> bool {
+        if (i == 0) return true;
+        const unsigned char p = static_cast<unsigned char>(body[i - 1]);
+        return !(std::isalnum(p) || p == '_' || p == '.' || p == '/' || p == '\\' || p == '@' || p == '-');
+    };
+    // 扩展 URL 尾部：可选的 :port 与 /path?query#frag，直到空白/引号/中文标点。
+    auto extend_url_tail = [&](size_t j) -> size_t {
+        while (j < n) {
+            const unsigned char d = static_cast<unsigned char>(body[j]);
+            if (d <= 0x20 || d == '"' || d == '\'' || d == '<' || d == '>' || d == '`' || d == '\\' ||
+                d == '|' || d == '^' || d == '{' || d == '}') {
+                break;
+            }
+            if (d >= 0x80) {
+                if (console_utf8_punct_at(body, j)) break;
+                break;
+            }
+            ++j;
+        }
+        return j;
+    };
+    auto valid_domain_at = [&](size_t pos, size_t* out_end) -> bool {
+        size_t j = pos;
+        while (j < n) {
+            const unsigned char d = static_cast<unsigned char>(body[j]);
+            if (std::isalnum(d) || d == '-' || d == '.') {
+                ++j;
+            } else {
+                break;
+            }
+        }
+        while (j > pos && body[j - 1] == '.') --j;
+        const std::string_view host = body.substr(pos, j - pos);
+        if (host.size() < 4 || host.empty() || host.front() == '-' || host.front() == '.' ||
+            host.back() == '.' || host.back() == '-') {
+            return false;
+        }
+        const size_t dot = host.rfind('.');
+        if (dot == std::string_view::npos || dot == 0 || dot + 1 >= host.size()) return false;
+        if (!console_known_tld(host.substr(dot + 1))) return false;
+        // 每段标签非空且不以 '-' 开头/结尾
+        size_t label_start = 0;
+        for (size_t k = 0; k <= host.size(); ++k) {
+            if (k == host.size() || host[k] == '.') {
+                const size_t len = k - label_start;
+                if (len == 0 || host[label_start] == '-' || host[k - 1] == '-') return false;
+                label_start = k + 1;
+            }
+        }
+        *out_end = j;
+        return true;
+    };
+    auto valid_ipv4_at = [&](size_t pos, size_t* out_end) -> bool {
+        size_t j = pos;
+        for (int part = 0; part < 4; ++part) {
+            size_t digits = 0;
+            int val = 0;
+            while (j < n && console_ascii_digit(static_cast<unsigned char>(body[j])) && digits < 3) {
+                val = val * 10 + (body[j] - '0');
+                ++digits;
+                ++j;
+            }
+            if (digits == 0 || val > 255) return false;
+            if (part < 3) {
+                if (j >= n || body[j] != '.') return false;
+                ++j;
+            }
+        }
+        *out_end = j;
+        return true;
+    };
+    auto try_link_at = [&](size_t i, int32_t* kind, size_t* out_end) -> bool {
+        // 显式协议（长写在前）
+        static const char* const kSchemes[] = {"https://", "http://", "ftps://", "ftp://",
+                                               "wss://",   "ws://",   "file://", "mailto:"};
+        for (const char* sch : kSchemes) {
+            if (console_ascii_ci_at(body, i, sch)) {
+                const size_t s_end = i + std::strlen(sch);
+                if (s_end >= n) return false;
+                const unsigned char first = static_cast<unsigned char>(body[s_end]);
+                if (first <= 0x20 || first == '"' || first == '\'' || first == '<' || first == '>' ||
+                    first == '`') {
+                    return false;
+                }
+                *kind = ALGUI_CONSOLE_LINK_URL;
+                *out_end = extend_url_tail(s_end);
+                return *out_end > s_end;
+            }
+        }
+        // www. 开头
+        if (console_ascii_ci_at(body, i, "www.") && i + 4 < n &&
+            std::isalnum(static_cast<unsigned char>(body[i + 4]))) {
+            size_t e = i;
+            if (valid_domain_at(i, &e)) {
+                *kind = ALGUI_CONSOLE_LINK_URL;
+                *out_end = extend_url_tail(e);
+                return *out_end > e;
+            }
+        }
+        // IPv4（四段数字，可带 :端口/路径）
+        if (console_ascii_digit(static_cast<unsigned char>(body[i]))) {
+            size_t e = i;
+            if (valid_ipv4_at(i, &e)) {
+                *kind = ALGUI_CONSOLE_LINK_URL;
+                *out_end = extend_url_tail(e);
+                return *out_end > e;
+            }
+        }
+        // 裸域名（常见 TLD）
+        if (console_ascii_alpha(static_cast<unsigned char>(body[i]))) {
+            size_t e = i;
+            if (valid_domain_at(i, &e)) {
+                // 后面必须结束或接 :port / 路径分隔符，避免把普通单词当域名
+                if (e == n || body[e] == ':' || body[e] == '/' || body[e] == '?' || body[e] == '#') {
+                    *kind = ALGUI_CONSOLE_LINK_URL;
+                    *out_end = extend_url_tail(e);
+                    return *out_end > e;
+                }
+            }
+        }
+        return false;
+    };
     size_t i = 0;
     while (i < n) {
         const unsigned char c = static_cast<unsigned char>(body[i]);
@@ -218,41 +359,29 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
             const size_t close = body.find(static_cast<char>(c), i + 1);
             if (close != std::string_view::npos && close > i + 1) {
                 const std::string_view inner = body.substr(i + 1, close - i - 1);
-                if (console_ascii_ci_at(inner, 0, "http://") || console_ascii_ci_at(inner, 0, "https://")) {
+                const std::vector<ConsoleLinkSpan> inner_links = console_scan_links(inner);
+                if (!inner_links.empty() && inner_links.front().start == 0 &&
+                    inner_links.front().end == static_cast<int32_t>(inner.size())) {
                     out.push_back(ConsoleLinkSpan{static_cast<int32_t>(i + 1), static_cast<int32_t>(close),
-                                                  ALGUI_CONSOLE_LINK_URL});
-                    i = close + 1;
-                    continue;
-                }
-                bool pth = inner.size() >= 3 &&
-                           ((std::isalpha(static_cast<unsigned char>(inner[0])) && inner[1] == ':' &&
-                             (inner[2] == '\\' || inner[2] == '/')) ||
-                            (inner[0] == '\\' && inner[1] == '\\'));
-                if (pth) {
-                    out.push_back(ConsoleLinkSpan{static_cast<int32_t>(i + 1), static_cast<int32_t>(close),
-                                                  ALGUI_CONSOLE_LINK_PATH});
+                                                  inner_links.front().kind});
                     i = close + 1;
                     continue;
                 }
             }
         }
-        const bool prev_ok = i == 0 || !(std::isalnum(static_cast<unsigned char>(body[i - 1])) ||
-                                         body[i - 1] == '_' || body[i - 1] == '/' || body[i - 1] == '.');
-        if (prev_ok && (console_ascii_ci_at(body, i, "http://") || console_ascii_ci_at(body, i, "https://"))) {
-            size_t j = i;
-            while (j < n) {
-                const unsigned char d = static_cast<unsigned char>(body[j]);
-                if (d <= 0x20 || d == '"' || d == '\'' || d == '<' || d == '>' || d == '`' || d >= 0x80) break;
-                ++j;
-            }
-            const size_t before = out.size();
-            add(i, j, ALGUI_CONSOLE_LINK_URL);
-            if (out.size() > before) {
-                i = j;
-                continue;
+        if (prev_url_ok(i)) {
+            int32_t kind = 0;
+            size_t e = 0;
+            if (try_link_at(i, &kind, &e)) {
+                const size_t before = out.size();
+                add(i, e, kind);
+                if (out.size() > before) {
+                    i = e;
+                    continue;
+                }
             }
         }
-        if (prev_ok && is_path_start(i)) {
+        if (prev_url_ok(i) && is_path_start(i)) {
             size_t j = i;
             while (j < n) {
                 const unsigned char d = static_cast<unsigned char>(body[j]);
