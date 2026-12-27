@@ -1035,6 +1035,25 @@ int32_t list_view_proc(alg_widget self, int32_t event, const alg_widget_event_in
         case ALG_WE_POINTER_LEAVE: return list_pointer_leave(self, state, info);
         case ALG_WE_TICK: return list_tick(self, state, info);
         case ALG_WE_CURSOR_QUERY: return list_cursor(self, state, info);
+        case ALG_WE_POINTER_DOWN_RIGHT: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            list_sync_viewport(self, *state, body);
+            const int32_t d = list_display_at(self, *state, body, info->x, info->y);
+            if (d >= 0 && list_kind_at(*state, d) == 0) {
+                const int32_t id = list_id_at(*state, d);
+                if (id >= 0) {
+                    list_sel_only(*state, id);
+                    state->lead = id;
+                    state->selected = id;
+                    state->anchor = id;
+                    alg_widget_invalidate(self);
+                }
+            }
+            if (state->on_context != nullptr) {
+                state->on_context(self, info->x + body.x, info->y + body.y, state->context_user);
+            }
+            return 1;
+        }
         case ALG_WE_POINTER_DOWN: return list_pointer_down(self, state, info);
         case ALG_WE_POINTER_UP: return list_pointer_up(self, state, info);
         case ALG_WE_PAN_UPDATE:
@@ -1606,6 +1625,14 @@ int ALG_CALL algui_scrollbar_state(alg_widget widget, int vertical, alg_scrollba
         out->thumb = alg_rect{0.0f, 0.0f, 0.0f, 0.0f};
     }
     return 1;
+}
+
+void ALG_CALL algui_list_view_on_context_menu(alg_widget widget,
+                                            algui_list_view_context_menu_fn fn, void* user) {
+    auto* s = static_cast<ListViewState*>(state_of(widget, kListMagic));
+    if (s == nullptr) return;
+    s->on_context = fn;
+    s->context_user = user;
 }
 
 void ALG_CALL algui_list_view_on_select(alg_widget widget, algui_list_select_fn fn, void* user) {

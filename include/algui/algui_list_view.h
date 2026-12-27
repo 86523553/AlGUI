@@ -236,6 +236,10 @@ ALG_API void    ALG_CALL algui_list_view_set_group_header_full_toggle(alg_widget
                                                                       int32_t enable);
 
 typedef void (ALG_CALL *algui_list_select_fn)(alg_widget widget, int32_t index, void* user);
+typedef int32_t (ALG_CALL *algui_list_view_context_menu_fn)(alg_widget widget, float x, float y,
+                                                        void* user);
+ALG_API void  ALG_CALL algui_list_view_on_context_menu(alg_widget widget,
+                                                       algui_list_view_context_menu_fn fn, void* user);
 ALG_API void  ALG_CALL algui_list_view_on_select(alg_widget widget, algui_list_select_fn fn,
                                                  void* user);
 /* 关闭单元格编辑模式时，双击条目或按回车键触发激活。 */
