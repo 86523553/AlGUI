@@ -107,6 +107,9 @@ ALG_API void    ALG_CALL algui_tree_on_select(alg_widget widget, algui_tree_sele
 typedef int32_t (ALG_CALL *algui_tree_activate_fn)(alg_widget widget, int32_t id, void* user);
 ALG_API void    ALG_CALL algui_tree_on_activate(alg_widget widget, algui_tree_activate_fn fn,
                                                 void* user);
+/* 左键双击节点行时触发；返回非零值表示已处理（跳过默认的非叶节点展开/收起切换）。 */
+ALG_API void    ALG_CALL algui_tree_on_double_click(alg_widget widget, algui_tree_activate_fn fn,
+                                                    void* user);
 /* 展开状态变了（鼠标点加减框 / 键盘 ←→ / 双击 / API 都算） */
 typedef void (ALG_CALL *algui_tree_expand_fn)(alg_widget widget, int32_t id, int32_t expanded,
                                               void* user);

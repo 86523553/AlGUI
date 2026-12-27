@@ -88,6 +88,7 @@ struct TreeState {
     int32_t picks = 0;               ///< 激活次数
     algui_tree_select_fn   on_select = nullptr;   void* select_user = nullptr;
     algui_tree_activate_fn on_activate = nullptr; void* activate_user = nullptr;
+    algui_tree_activate_fn on_double_click = nullptr; void* double_click_user = nullptr;
     algui_tree_expand_fn   on_expand = nullptr;   void* expand_user = nullptr;
     algui_tree_draw_row_fn on_draw_row = nullptr; void* draw_user = nullptr;
     algui_tree_context_fn  on_context = nullptr;  void* context_user = nullptr;
@@ -979,16 +980,20 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
         case ALG_WE_POINTER_DOWN_RIGHT: {
             // 右键：只报给应用（就地弹菜单），库自己什么都不改 ——
             // 不选中、不展开、不激活。这就是它和左键的根本区别（Windows 惯例）。
+            // 右击空白处时以 id = -1 通知应用，由应用决定是否弹出通用右键菜单。
             const alg_rect body = alg_widget_get_bounds(self);
             tree_sync_vp(self, *s, body);
             int32_t d = -1;
             const int32_t part = tree_hit_part(self, *s, info->x, info->y, &d);
-            if (part == kTreeHitNone || d < 0) return 0;
-            const int32_t id = tree_id_at(*s, d);
-            if (s->on_context != nullptr) {
-                s->on_context(self, id, info->x + body.x, info->y + body.y, s->context_user);
+            const int32_t id = (part != kTreeHitNone && d >= 0) ? tree_id_at(*s, d) : -1;
+            if (id < 0 && (info->x < 0.0f || info->x > body.w || info->y < 0.0f || info->y > body.h)) {
+                return 0;
             }
-            return 1;
+            if (s->on_context != nullptr) {
+                const int32_t handled = s->on_context(self, id, info->x + body.x, info->y + body.y, s->context_user);
+                return (id >= 0 || handled != 0) ? 1 : 0;
+            }
+            return id >= 0 ? 1 : 0;
         }
 
         case ALG_WE_ACTIVATE: {
@@ -1002,13 +1007,18 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
         }
 
         case ALG_WE_DOUBLE_CLICK: {
-            // 遵循 Win32 CTreeCtrl（含无 TVS_LINESATROOT 根节点）：双击带子节点的行切换展开/收起
+            // 遵循 Win32 CTreeCtrl（含无 TVS_LINESATROOT 根节点）：先交由双击回调处理，
+            // 未处理时对带子节点的行切换展开/收起。
             const alg_rect body = alg_widget_get_bounds(self);
             tree_sync_vp(self, *s, body);
             int32_t d = -1;
             const int32_t part = tree_hit_part(self, *s, info->x, info->y, &d);
             if (part == kTreeHitRow && d >= 0) {
                 const int32_t id = tree_id_at(*s, d);
+                if (s->on_double_click != nullptr && tree_selectable(*s, id)) {
+                    tree_select_id(self, *s, id);
+                    if (s->on_double_click(self, id, s->double_click_user) != 0) return 1;
+                }
                 const bool has_ch = id >= 0 && id < static_cast<int32_t>(s->has_child.size()) &&
                                     s->has_child[static_cast<size_t>(id)] != 0;
                 if (has_ch) {
@@ -1523,6 +1533,13 @@ void ALG_CALL algui_tree_on_activate(alg_widget widget, algui_tree_activate_fn f
     if (s == nullptr) return;
     s->on_activate = fn;
     s->activate_user = user;
+}
+
+void ALG_CALL algui_tree_on_double_click(alg_widget widget, algui_tree_activate_fn fn, void* user) {
+    auto* s = static_cast<TreeState*>(state_of(widget, kTreeMagic));
+    if (s == nullptr) return;
+    s->on_double_click = fn;
+    s->double_click_user = user;
 }
 
 void ALG_CALL algui_tree_on_expand(alg_widget widget, algui_tree_expand_fn fn, void* user) {

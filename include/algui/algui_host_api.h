@@ -1345,6 +1345,7 @@ typedef struct alg_host_api {
     void (ALG_CALL *pfn_algui_console_on_context_menu)(alg_widget widget, algui_console_context_menu_fn fn, void* user);
     void (ALG_CALL *pfn_algui_tree_begin_update)(alg_widget widget);
     void (ALG_CALL *pfn_algui_tree_end_update)(alg_widget widget);
+    void (ALG_CALL *pfn_algui_tree_on_double_click)(alg_widget widget, algui_tree_activate_fn fn, void* user);
 } alg_host_api;
 
 /* Passed by an AlGUI host when initializing external widget plugins. */

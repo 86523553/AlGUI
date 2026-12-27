@@ -1759,6 +1759,7 @@
 | `algui_tree_notify` | `ALG_API void ALG_CALL algui_tree_notify(alg_widget widget);` |
 | `algui_tree_on_activate` | `ALG_API void ALG_CALL algui_tree_on_activate(alg_widget widget, algui_tree_activate_fn fn, void* user);` |
 | `algui_tree_on_context_menu` | `ALG_API void ALG_CALL algui_tree_on_context_menu(alg_widget widget, algui_tree_context_fn fn, void* user);` |
+| `algui_tree_on_double_click` | `ALG_API void ALG_CALL algui_tree_on_double_click(alg_widget widget, algui_tree_activate_fn fn, void* user);` |
 | `algui_tree_on_draw_row` | `ALG_API void ALG_CALL algui_tree_on_draw_row(alg_widget widget, algui_tree_draw_row_fn fn, void* user);` |
 | `algui_tree_on_expand` | `ALG_API void ALG_CALL algui_tree_on_expand(alg_widget widget, algui_tree_expand_fn fn, void* user);` |
 | `algui_tree_on_select` | `ALG_API void ALG_CALL algui_tree_on_select(alg_widget widget, algui_tree_select_fn fn, void* user);` |
