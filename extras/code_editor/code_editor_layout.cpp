@@ -65,18 +65,16 @@ bool is_row_selected(const CodeEditor& editor, int row) {
 bool can_drag_select_row(const CodeEditor& editor, int row) {
     if (row < 0 || row >= static_cast<int>(editor.rows.size())) return false;
     if (!editor.source_mode) return true;
-    if (static_cast<size_t>(row) >= editor.declarations.size()) return false;
-    return !assembly_row(editor.declarations[static_cast<size_t>(row)].kind);
+    return static_cast<size_t>(row) < editor.declarations.size();
 }
 
 bool is_decl_heading_selected(const CodeEditor& editor, int row) {
     if (!editor.source_mode || row < 0 || static_cast<size_t>(row) >= editor.declarations.size()) return false;
     const auto& data = editor.declarations[static_cast<size_t>(row)];
     if (!data.heading || data.kind == Declaration::None) return false;
-    if (assembly_row(data.kind)) return false; // 窗口程序集和类模块的表头保持灰色
     if (!is_row_selected(editor, row)) return false;
-    if (data.kind == Declaration::Sub || data.kind == Declaration::DataType ||
-        data.kind == Declaration::DllCmd) {
+    if (assembly_row(data.kind) || data.kind == Declaration::Sub ||
+        data.kind == Declaration::DataType || data.kind == Declaration::DllCmd) {
         return true;
     }
     if (editor.selection.all || editor.selection.headings.count(row) != 0) return true;

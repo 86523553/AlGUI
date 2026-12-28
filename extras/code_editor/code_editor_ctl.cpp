@@ -213,21 +213,9 @@ int32_t CodeEvent::pointer_down() const {
         alg_widget_invalidate(self);
     };
     if (editor->source_mode) {
-        if (info->x < 20.0f) {
-            if (editor->number_gutter > 0.0f) {
-                if (on_heading) return 0;
-                const int handled = editor->gutter_click
-                    ? editor->gutter_click(self, row, ALGUI_CODE_GUTTER_MARKS, editor->gutter_user) : 0;
-                if (!handled) {
-                    toggle_row_flag(self, *editor, row, ALGUI_CODE_ROW_BREAKPOINT);
-                }
-            } else {
-                // 隐藏行号时仍可在左侧空白处选择整行。
-                begin_gutter_row_select(ALGUI_CODE_GUTTER_LINE_NUM, on_heading);
-            }
-            return 1;
-        }
-        if (editor->number_gutter > 0 && info->x >= 22.0f && info->x < 22.0f + editor->number_gutter) {
+        // 对齐经典表格代码页：左侧空白边栏与行号区 [0, 22 + number_gutter) 统一用于单击选行与拖拽多选（无 2px 死区）；
+        // 断点通过 F9、右键菜单或双击最左侧标记栏 [0, 22) 切换，避免误点下断点。
+        if (info->x < 22.0f + editor->number_gutter) {
             begin_gutter_row_select(ALGUI_CODE_GUTTER_LINE_NUM, on_heading);
             return 1;
         }
@@ -252,7 +240,7 @@ int32_t CodeEvent::pointer_down() const {
     }
     const float x = body.x + info->x;
     if (on_heading) {
-        // 点击声明表表头可拖选整表或跨行选择，窗口程序集顶栏除外。
+        // 点击声明表表头（含程序集/类模块顶栏）可选中并拖选整表或跨行选择。
         const float tw = declaration_table_width(*editor, row);
         if (x >= bounds.x && x < bounds.x + tw && can_drag_select_row(*editor, row)) {
             begin_gutter_row_select(ALGUI_CODE_GUTTER_LINE_NUM, true);
@@ -380,8 +368,24 @@ int32_t CodeEvent::press_cell(int slot, int row, alg_rect bounds, float x) const
                 editor->drag.crossed_row = false;
                 editor->drag.last_x = info->x;
                 editor->drag.last_y = info->y;
+                return 1;
             }
-            return started ? 1 : 0;
+            // 点击声明行中不可编辑格（如 .程序集 的「保留」列）时直接选中该行并允许拖选。
+            if (can_drag_select_row(*editor, anchor_row)) {
+                editor->drag.mode = DragMode::Gutter;
+                editor->drag.start_row = anchor_row;
+                editor->drag.base_ranges.clear();
+                editor->drag.last_x = info->x;
+                editor->drag.last_y = info->y;
+                editor->drag.ctrl_remove = false;
+                editor->selection.headings.clear();
+                set_single_row_range(*editor, anchor_row, anchor_row);
+                editor->selection.headings.insert(anchor_row);
+                alg_widget_set_focus(self);
+                alg_widget_invalidate(self);
+                return 1;
+            }
+            return 0;
         }
     }
     return 0;
@@ -401,8 +405,9 @@ int32_t CodeEvent::double_click() const {
     const auto bounds = row_rect(*editor, body, slot);
     const int row = editor->visible[static_cast<size_t>(slot)];
     if (on_heading || body.y + info->y >= bounds.y + bounds.h) return 0;
-    if (info->x < 20.0f && editor->number_gutter <= 0.0f) {
-        // 行号关闭时，最左侧双击切换断点
+    if (info->x < 22.0f) {
+        // 最左侧标记栏双击切换断点（单击与拖拽始终保留给行选/多选）
+        reset_drag_state(*editor);
         const int handled = editor->gutter_click
             ? editor->gutter_click(self, row, ALGUI_CODE_GUTTER_MARKS, editor->gutter_user) : 0;
         if (!handled) {
@@ -681,10 +686,7 @@ int32_t CodeEvent::cursor_query() const {
         return ALG_CURSOR_ARROW;
     }
     if (editor->source_mode) {
-        if (info->x < 20.0f) {
-            return editor->number_gutter > 0.0f ? ALG_CURSOR_HAND : ALG_CURSOR_RIGHT_ARROW;
-        }
-        if (editor->number_gutter > 0.0f && info->x >= 22.0f && info->x < 22.0f + editor->number_gutter) {
+        if (info->x < 22.0f + editor->number_gutter) {
             return ALG_CURSOR_RIGHT_ARROW;
         }
         const float fold_start = 22.0f + editor->number_gutter;
