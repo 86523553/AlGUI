@@ -140,6 +140,8 @@ struct ListViewState {
     void*    select_user;
     algui_list_select_fn on_activate;
     void*    activate_user;
+    algui_list_view_context_menu_fn on_context = nullptr;
+    void*    context_user = nullptr;
     // 视图模式。
     int32_t                  view_mode = ALG_LIST_VIEW_REPORT; ///< REPORT / LIST / ICON / TILE
     int32_t                  group_full_toggle = 0;            ///< 非 0 = 点分组头任意处均折叠/展开

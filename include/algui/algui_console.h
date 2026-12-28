@@ -90,6 +90,17 @@ typedef void (ALG_CALL *algui_console_stick_fn)(alg_widget widget, int32_t at_bo
 ALG_API void    ALG_CALL algui_console_on_stick_change(alg_widget widget,
                                                        algui_console_stick_fn fn, void* user);
 
+/* 可点击链接（URL / 绝对路径）。左键单击复制目标文本；Ctrl+左键回调 on_link。 */
+#define ALGUI_CONSOLE_LINK_URL  0
+#define ALGUI_CONSOLE_LINK_PATH 1
+typedef void (ALG_CALL *algui_console_link_fn)(alg_widget widget, int32_t kind,
+                                               const char* target_utf8, void* user);
+ALG_API void    ALG_CALL algui_console_on_link(alg_widget widget, algui_console_link_fn fn,
+                                               void* user);
+/* 查询某个窗口坐标点命中的链接目标，返回链接种类（0 URL / 1 路径），未命中返回 -1。 */
+ALG_API int32_t ALG_CALL algui_console_link_at(alg_widget widget, float x, float y,
+                                               char* buf, int32_t cap);
+
 /* 控制台样式属性使用 console- 前缀。另支持 scroll-*、font-* 等通用属性。 */
 #define ALGUI_STYLE_CONSOLE_BG         "console-bg"           /* 色：日志区底色，默认 #1E1E1E */
 #define ALGUI_STYLE_CONSOLE_ROW_H      "console-row-height"   /* 数：固定行高；0 = 按字体自动量（默认 0） */

@@ -278,6 +278,7 @@ struct CodeEditor : SourceDocument {
     float hover_local_x = -1.0f;
     float hover_local_y = -1.0f;
     int hover_active_row = -1;
+    int diag_focus_row = -1;   // 错误列表跳转后的诊断高亮行（仅该行画错误/警告底色）
     int hover_active_col = -1;
     int hover_active_heading = 0; // 0 = 代码/声明格, 1 = 声明表头, 2 = 参数展开表行
     std::string hover_active_tag;

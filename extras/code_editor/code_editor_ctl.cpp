@@ -1863,6 +1863,7 @@ int32_t ALG_CALL algui_code_editor_load_source(alg_widget widget, const char* ut
     editor->history.redo.clear();
     editor->active_row = -1;
     editor->active_col = 0;
+    editor->diag_focus_row = -1;
     editor->active_flag_sub = 0;
     editor->flag_toggled_on_press = false;
     editor->search_query.clear();
@@ -2529,6 +2530,14 @@ void ALG_CALL algui_code_editor_set_row_flags(alg_widget widget, int32_t row, ui
     if (editor->row_flags.size() < editor->rows.size())
         editor->row_flags.resize(editor->rows.size(), 0);
     editor->row_flags[static_cast<size_t>(row)] = flags;
+    alg_widget_invalidate(widget);
+}
+
+void ALG_CALL algui_code_editor_set_diag_focus(alg_widget widget, int32_t row) {
+    CodeEditor* editor = code_of(widget);
+    if (!editor) return;
+    if (editor->diag_focus_row == row) return;
+    editor->diag_focus_row = row;
     alg_widget_invalidate(widget);
 }
 

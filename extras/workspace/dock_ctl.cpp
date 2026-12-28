@@ -129,6 +129,7 @@ struct LiquidSnapAnim {
     float      settle_t = 0.0f;  ///< 1.0 -> 0.0 线性衰减
 };
 
+
 struct Dock {
     std::vector<EdgeTab> edge_tabs;
     uint32_t next_edge_group_id = 1;
@@ -158,6 +159,8 @@ struct Dock {
     bool     anim_ticking = false;
     bool     snap_locked = false;    ///< 浮动工具条处于磁吸命中状态时点亮边框反馈
     Node tree;
+    void (*arrange_cb)(void* user) = nullptr;
+    void* arrange_user = nullptr;
     Drag drag;
     alg_widget home =  0;
     alg_widget captured_float =  0;
@@ -963,6 +966,8 @@ void arrange(alg_widget host, Dock& d) {
         }
     }
     if (d.drag.overlay) alg_widget_set_bounds(d.drag.overlay, &tree_r);
+
+    if (d.arrange_cb) d.arrange_cb(d.arrange_user);
 }
 
 void insert(Node& n, Tab tab, int side) {
@@ -3755,6 +3760,14 @@ int32_t algui_dock_settle_self(alg_widget widget) {
     if (d == nullptr) return 0;
     arrange(widget, *d);
     return 1;
+}
+
+void ALG_CALL algui_dock_set_arrange_listener(alg_widget host, void (*cb)(void*), void* user) {
+    if (!host) return;
+    if (auto* d = dock_of(host)) {
+        d->arrange_cb = cb;
+        d->arrange_user = user;
+    }
 }
 
 int32_t ALG_CALL algui_dock_set_pane_key(alg_widget host, alg_widget body, const char* key_utf8) {

@@ -943,7 +943,9 @@ void paint_code_editor(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
         const bool is_act = theme.show_gutter_marks && !editor.editing_param &&
                             (row == editor.active_row || row == editor.row);
         const bool stmt_band = (data.kind == Declaration::None);
-        if ((is_act && !is_sel) || (rflags & (ALGUI_CODE_ROW_EXEC | ALGUI_CODE_ROW_ERROR | ALGUI_CODE_ROW_WARNING))) {
+        const bool diag_focus_row = (row == editor.diag_focus_row) &&
+                                    (rflags & (ALGUI_CODE_ROW_ERROR | ALGUI_CODE_ROW_WARNING)) != 0u;
+        if ((is_act && !is_sel) || (rflags & ALGUI_CODE_ROW_EXEC) || diag_focus_row) {
             const float decl_w = stmt_band ? 0.0f : declaration_table_width(editor, row);
             const alg_rect band = stmt_band
                 ? alg_rect{body.x + fixed, bounds.y - 1.0f,
@@ -954,9 +956,9 @@ void paint_code_editor(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
             bool draw_active_frame = false;
             if (rflags & ALGUI_CODE_ROW_EXEC)
                 hl = theme.dark ? alg_color{112, 96, 28, 125} : alg_color{255, 246, 172, 195};
-            else if (rflags & ALGUI_CODE_ROW_ERROR)
+            else if (diag_focus_row && (rflags & ALGUI_CODE_ROW_ERROR))
                 hl = theme.dark ? alg_color{120, 36, 40, 115} : alg_color{255, 224, 224, 185};
-            else if (rflags & ALGUI_CODE_ROW_WARNING)
+            else if (diag_focus_row && (rflags & ALGUI_CODE_ROW_WARNING))
                 hl = theme.dark ? alg_color{108, 82, 20, 95} : alg_color{255, 246, 208, 175};
             else
                 draw_active_frame = stmt_band;

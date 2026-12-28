@@ -211,6 +211,7 @@ ALG_API int32_t ALG_CALL algui_code_editor_set_active_text_ex(alg_widget editor,
     int32_t caret_byte);
 ALG_API void ALG_CALL algui_code_editor_set_row_flags(alg_widget editor, int32_t row, uint32_t flags);
 ALG_API uint32_t ALG_CALL algui_code_editor_row_flags(alg_widget editor, int32_t row);
+ALG_API void     ALG_CALL algui_code_editor_set_diag_focus(alg_widget editor, int32_t row);
 ALG_API int32_t ALG_CALL algui_code_editor_toggle_fold(alg_widget editor, int32_t row);
 ALG_API void ALG_CALL algui_code_editor_fold_all(alg_widget editor, int32_t folded);
 ALG_API void ALG_CALL algui_code_editor_scroll_to_row(alg_widget editor, int32_t row);
