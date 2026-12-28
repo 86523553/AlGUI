@@ -85,6 +85,7 @@ struct TreeState {
     int32_t                  update_depth = 0;
     bool                     pending_flatten = false;
     bool                     pending_invalidate = false;
+    bool                     suppress_next_activate = false;
     int32_t picks = 0;               ///< 激活次数
     algui_tree_select_fn   on_select = nullptr;   void* select_user = nullptr;
     algui_tree_activate_fn on_activate = nullptr; void* activate_user = nullptr;
@@ -122,6 +123,7 @@ void tree_clear(TreeState& s) {
     s.vp_last_body_h = -1.0f;
     s.vp_last_y = -1.0f;
     s.vp_last_row_h = -1.0f;
+    s.suppress_next_activate = false;
 }
 
 /// 库内这张按 id 索引的表能不能安全地写下标 id
@@ -889,13 +891,18 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
             }
             return 0;
 
-        case ALG_WE_POINTER_UP:
+        case ALG_WE_POINTER_UP: {
+            const alg_rect body = alg_widget_get_bounds(self);
+            if (info->x < 0.0f || info->x > body.w || info->y < 0.0f || info->y > body.h) {
+                s->suppress_next_activate = false;
+            }
             s->vp.release_bar_press();
             if (s->vp.dragging) {
                 s->vp.dragging = 0;
                 return 1;
             }
             return 0;
+        }
 
         case ALG_WE_CURSOR_QUERY: {
             const alg_rect body = alg_widget_get_bounds(self);
@@ -928,6 +935,7 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
         case ALG_WE_POINTER_DOWN: {
             const alg_rect body = alg_widget_get_bounds(self);
             tree_sync_vp(self, *s, body);
+            s->suppress_next_activate = false;
             alg_widget_set_focus(self);                       // 点一下把键盘拿到树上
             // ① 滚动条（与列表同一套几何：滑块拖 / 轨道翻页 / 箭头走一步）
             const alg_rect local{0.0f, 0.0f, body.w, body.h};   // 事件是局部坐标
@@ -941,15 +949,18 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
             }
             const bool hbar = s->vp.needs_h() && info->y > local.h - (s->vp.thickness(false) + 2.0f);
             if (bar == algui::extras::kVpHitThumb) {
+                s->suppress_next_activate = true;
                 s->vp.begin_drag(hbar ? 2 : 1, hbar ? info->x : info->y);
                 return 1;
             }
             if (bar == algui::extras::kVpHitTrack) {
+                s->suppress_next_activate = true;
                 s->vp.press_track(!hbar, hbar ? (info->x > thumb.x ? 1 : -1) : (info->y > thumb.y ? 1 : -1));
                 alg_widget_invalidate(self);
                 return 1;
             }
             if (bar == algui::extras::kVpHitArrowBack || bar == algui::extras::kVpHitArrowFwd) {
+                s->suppress_next_activate = true;
                 s->vp.press_arrow(!hbar, bar == algui::extras::kVpHitArrowFwd ? 1 : -1);
                 s->vp.set_hot(true);
                 alg_widget_request_frame(self, 8.0f);
@@ -959,15 +970,20 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
             // 优先处理展开按钮和复选框，再处理行选择。
             int32_t d = -1;
             const int32_t part = tree_hit_part(self, *s, info->x, info->y, &d);
-            if (part == kTreeHitNone) return 0;
+            if (part == kTreeHitNone) {
+                s->suppress_next_activate = true;
+                return 0;
+            }
             const int32_t id = tree_id_at(*s, d);
             if (part == kTreeHitBox) {
+                s->suppress_next_activate = true;
                 const bool open = id < static_cast<int32_t>(s->expanded.size()) &&
                                   s->expanded[static_cast<size_t>(id)] != 0;
                 tree_set_expanded(self, *s, id, !open);
                 return 1;
             }
             if (part == kTreeHitCheck) {
+                s->suppress_next_activate = true;
                 const int32_t now = algui_tree_node_check(self, id);
                 tree_apply_check(self, *s, id, now == ALGUI_TREE_CHECK_ON ? 0 : 1, false);
                 alg_widget_invalidate(self);
@@ -997,8 +1013,12 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
         }
 
         case ALG_WE_ACTIVATE: {
-            // 鼠标点一下（与内置按钮的 click 同源）/ Enter / 空格 —— 不是双击。
-            // 非叶节点通过展开按钮、双击或左右键切换展开状态。
+            // 鼠标点一下行体（与内置按钮的 click 同源）/ Enter / 空格 —— 不是双击。
+            // 点击展开按钮、复选框、滚动条或空白区时抑制释放激活，避免误触发原选中节点。
+            if (s->suppress_next_activate) {
+                s->suppress_next_activate = false;
+                return 1;
+            }
             const alg_rect body = alg_widget_get_bounds(self);
             tree_sync_vp(self, *s, body);
             const int32_t id = s->sel;
@@ -1007,12 +1027,26 @@ int32_t tree_proc(alg_widget self, int32_t event, const alg_widget_event_info* i
         }
 
         case ALG_WE_DOUBLE_CLICK: {
-            // 遵循 Win32 CTreeCtrl（含无 TVS_LINESATROOT 根节点）：先交由双击回调处理，
-            // 未处理时对带子节点的行切换展开/收起。
+            // 遵循 Win32 CTreeCtrl（含无 TVS_LINESATROOT 根节点）：
+            // 连点展开按钮/复选框视作第二次点击；点行体时先交由双击回调处理，未处理再切换展开/收起。
             const alg_rect body = alg_widget_get_bounds(self);
             tree_sync_vp(self, *s, body);
             int32_t d = -1;
             const int32_t part = tree_hit_part(self, *s, info->x, info->y, &d);
+            if (d >= 0 && part == kTreeHitBox) {
+                const int32_t id = tree_id_at(*s, d);
+                const bool open = id >= 0 && id < static_cast<int32_t>(s->expanded.size()) &&
+                                  s->expanded[static_cast<size_t>(id)] != 0;
+                tree_set_expanded(self, *s, id, !open);
+                return 1;
+            }
+            if (d >= 0 && part == kTreeHitCheck) {
+                const int32_t id = tree_id_at(*s, d);
+                const int32_t now = algui_tree_node_check(self, id);
+                tree_apply_check(self, *s, id, now == ALGUI_TREE_CHECK_ON ? 0 : 1, false);
+                alg_widget_invalidate(self);
+                return 1;
+            }
             if (part == kTreeHitRow && d >= 0) {
                 const int32_t id = tree_id_at(*s, d);
                 if (s->on_double_click != nullptr && tree_selectable(*s, id)) {

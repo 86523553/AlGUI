@@ -319,7 +319,7 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
             static constexpr DeclSpec kSpecs[] = {
                 {".程序集变量", Declaration::AssemblyVar, 5, false, true,  true },
                 {".程序集",     Declaration::Assembly,    4, false, false, false},
-                {".子程序",     Declaration::Sub,         5, false, false, false},
+                {".子程序",     Declaration::Sub,         4, false, false, false},
                 {".参数",       Declaration::Param,       4, true,  true,  false},
                 {".局部变量",   Declaration::Local,       5, true,  true,  true },
                 {".全局变量",   Declaration::Global,      5, false, true,  true },
@@ -384,14 +384,17 @@ bool parse_code_source(std::string_view text, SourceDocument& document, int32_t&
                 const bool assembly = decl_kind == Declaration::Assembly;
                 line.legacy_assembly = assembly && !version_two;
                 const size_t field_count = line.legacy_assembly ? 3 : decl_field_count;
-                line.fields = split_quote_aware_fields(body.substr(split), field_count, decl_quote_aware);
-                if (!decl_allow_empty && line.fields.front().empty()) return false;
-                line.original_field_count = line.fields.size();
-                if (decl_kind == Declaration::Sub && line.original_field_count <= 4) {
-                    // 子程序字段依次为名称、返回值、公开标记和备注。
+                if (decl_kind == Declaration::Sub) {
+                    // .子程序 固定 4 列（名称, 返回值, 公开, 备注），易包统一由 .属性 易包 表达，备注中任意逗号不拆列。
+                    line.fields = split_quote_aware_fields(body.substr(split), 4, false);
+                    if (!decl_allow_empty && line.fields.front().empty()) return false;
                     line.legacy_sub = true;
+                    line.original_field_count = line.fields.size();
                     line.fields.resize(4);
                 } else {
+                    line.fields = split_quote_aware_fields(body.substr(split), field_count, decl_quote_aware);
+                    if (!decl_allow_empty && line.fields.front().empty()) return false;
+                    line.original_field_count = line.fields.size();
                     line.fields.resize(field_count);
                 }
             }
