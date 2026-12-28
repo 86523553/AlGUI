@@ -159,7 +159,7 @@ struct Dock {
     bool     anim_ticking = false;
     bool     snap_locked = false;    ///< 浮动工具条处于磁吸命中状态时点亮边框反馈
     Node tree;
-    void (*arrange_cb)(void* user) = nullptr;
+    algui_dock_arrange_fn arrange_cb = nullptr;
     void* arrange_user = nullptr;
     Drag drag;
     alg_widget home =  0;
@@ -3762,7 +3762,7 @@ int32_t algui_dock_settle_self(alg_widget widget) {
     return 1;
 }
 
-void ALG_CALL algui_dock_set_arrange_listener(alg_widget host, void (*cb)(void*), void* user) {
+void ALG_CALL algui_dock_set_arrange_listener(alg_widget host, algui_dock_arrange_fn cb, void* user) {
     if (!host) return;
     if (auto* d = dock_of(host)) {
         d->arrange_cb = cb;

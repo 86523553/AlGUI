@@ -1350,6 +1350,7 @@ typedef struct alg_host_api {
     int32_t (ALG_CALL *pfn_algui_console_link_at)(alg_widget widget, float x, float y, char* buf, int32_t cap);
     void (ALG_CALL *pfn_algui_list_view_on_context_menu)(alg_widget widget, algui_list_view_context_menu_fn fn, void* user);
     void (ALG_CALL *pfn_algui_code_editor_set_diag_focus)(alg_widget editor, int32_t row);
+    void (ALG_CALL *pfn_algui_dock_set_arrange_listener)(alg_widget host, algui_dock_arrange_fn cb, void* user);
 } alg_host_api;
 
 /* Passed by an AlGUI host when initializing external widget plugins. */

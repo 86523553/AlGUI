@@ -2,7 +2,7 @@
 
 函数按头文件和名称前缀分组。参数说明见[公共头文件](../include/algui)，接入步骤见[上手教程](getting-started.md)。
 
-合计 **1297 个函数**、7 个不透明句柄类型、141 个 `ALG_*` 常量。
+合计 **1310 个函数**、7 个不透明句柄类型、141 个 `ALG_*` 常量。
 
 ## 不透明句柄类型
 
@@ -446,7 +446,7 @@
 
 ## `algui_code_editor.h`
 
-### code（89）
+### code（91）
 
 | 函数 | 原型 |
 |---|---|
@@ -487,6 +487,7 @@
 | `algui_code_editor_merge_cells` | `ALG_API int32_t ALG_CALL algui_code_editor_merge_cells(alg_widget editor, int32_t row, int32_t column, int32_t rows, int32_t columns);` |
 | `algui_code_editor_on_before_commit` | `ALG_API void ALG_CALL algui_code_editor_on_before_commit(alg_widget editor, algui_code_editor_before_commit_fn fn, void* user);` |
 | `algui_code_editor_on_caret_change` | `ALG_API void ALG_CALL algui_code_editor_on_caret_change(alg_widget editor, algui_code_editor_caret_fn fn, void* user);` |
+| `algui_code_editor_on_cell_activate` | `ALG_API void ALG_CALL algui_code_editor_on_cell_activate(alg_widget editor, algui_code_editor_cell_activate_fn fn, void* user);` |
 | `algui_code_editor_on_change` | `ALG_API void ALG_CALL algui_code_editor_on_change(alg_widget editor, algui_code_editor_change_fn fn, void* user);` |
 | `algui_code_editor_on_context_menu` | `ALG_API void ALG_CALL algui_code_editor_on_context_menu( alg_widget editor, algui_code_editor_context_menu_fn fn, void* user);` |
 | `algui_code_editor_on_ctrl_click` | `ALG_API void ALG_CALL algui_code_editor_on_ctrl_click( alg_widget editor, algui_code_editor_ctrl_click_fn fn, void* user);` |
@@ -520,6 +521,7 @@
 | `algui_code_editor_set_cell_background` | `ALG_API void ALG_CALL algui_code_editor_set_cell_background(alg_widget editor, int32_t row, int32_t column, alg_color background);` |
 | `algui_code_editor_set_condition_words` | `ALG_API void ALG_CALL algui_code_editor_set_condition_words(alg_widget editor, const char* if_true_utf8, const char* if_else_utf8);` |
 | `algui_code_editor_set_decl_insert_defaults` | `ALG_API void ALG_CALL algui_code_editor_set_decl_insert_defaults(alg_widget widget, int32_t enable);` |
+| `algui_code_editor_set_diag_focus` | `ALG_API void ALG_CALL algui_code_editor_set_diag_focus(alg_widget editor, int32_t row);` |
 | `algui_code_editor_set_else_folded` | `ALG_API void ALG_CALL algui_code_editor_set_else_folded(alg_widget editor, int32_t flow, int32_t folded);` |
 | `algui_code_editor_set_flow_attachment` | `ALG_API void ALG_CALL algui_code_editor_set_flow_attachment(alg_widget editor, int32_t flow, int32_t arrival, float start_y_offset, float end_y_offset);` |
 | `algui_code_editor_set_folded` | `ALG_API void ALG_CALL algui_code_editor_set_folded(alg_widget editor, int32_t flow, int32_t folded);` |
@@ -587,7 +589,7 @@
 
 ## `algui_console.h`
 
-### console（31）
+### console（34）
 
 | 函数 | 原型 |
 |---|---|
@@ -606,8 +608,11 @@
 | `algui_console_line_side` | `ALG_API int32_t ALG_CALL algui_console_line_side(alg_widget widget, int32_t index);` |
 | `algui_console_line_text` | `ALG_API int32_t ALG_CALL algui_console_line_text(alg_widget widget, int32_t index, char* buf, int32_t cap);` |
 | `algui_console_line_time` | `ALG_API int32_t ALG_CALL algui_console_line_time(alg_widget widget, int32_t index, char* buf, int32_t cap);` |
+| `algui_console_link_at` | `ALG_API int32_t ALG_CALL algui_console_link_at(alg_widget widget, float x, float y, char* buf, int32_t cap);` |
 | `algui_console_msg_rect` | `ALG_API int32_t ALG_CALL algui_console_msg_rect(alg_widget widget, int32_t index, alg_rect* out_rect);` |
 | `algui_console_on_activate` | `ALG_API void ALG_CALL algui_console_on_activate(alg_widget widget, algui_console_activate_fn fn, void* user);` |
+| `algui_console_on_context_menu` | `ALG_API void ALG_CALL algui_console_on_context_menu(alg_widget widget, algui_console_context_menu_fn fn, void* user);` |
+| `algui_console_on_link` | `ALG_API void ALG_CALL algui_console_on_link(alg_widget widget, algui_console_link_fn fn, void* user);` |
 | `algui_console_on_stick_change` | `ALG_API void ALG_CALL algui_console_on_stick_change(alg_widget widget, algui_console_stick_fn fn, void* user);` |
 | `algui_console_on_submit` | `ALG_API void ALG_CALL algui_console_on_submit(alg_widget widget, algui_console_submit_fn fn, void* user);` |
 | `algui_console_scroll` | `ALG_API float ALG_CALL algui_console_scroll(alg_widget widget);` |
@@ -755,17 +760,21 @@
 
 ## `algui_dock.h`
 
-### dock（10）
+### dock（14）
 
 | 函数 | 原型 |
 |---|---|
 | `algui_dock_add` | `ALG_API alg_widget ALG_CALL algui_dock_add(alg_widget host, const char* title_utf8, alg_widget relative_body, int32_t side);` |
 | `algui_dock_create` | `ALG_API alg_widget ALG_CALL algui_dock_create(alg_widget parent, const alg_rect* rect);` |
+| `algui_dock_export_layout` | `ALG_API const char* ALG_CALL algui_dock_export_layout(alg_widget host);` |
+| `algui_dock_import_layout` | `ALG_API int32_t ALG_CALL algui_dock_import_layout(alg_widget host, const char* layout_utf8);` |
 | `algui_dock_indicator_rect` | `ALG_API int32_t ALG_CALL algui_dock_indicator_rect(alg_widget host, int32_t side, int32_t outer, alg_rect* out);` |
 | `algui_dock_pane_rect` | `ALG_API int32_t ALG_CALL algui_dock_pane_rect(alg_widget host, alg_widget body, alg_rect* out);` |
 | `algui_dock_preview_rect` | `ALG_API int32_t ALG_CALL algui_dock_preview_rect(alg_widget host, alg_rect* out);` |
 | `algui_dock_select` | `ALG_API int32_t ALG_CALL algui_dock_select(alg_widget host, alg_widget body);` |
 | `algui_dock_selected` | `ALG_API alg_widget ALG_CALL algui_dock_selected(alg_widget host, alg_widget body);` |
+| `algui_dock_set_arrange_listener` | `ALG_API void ALG_CALL algui_dock_set_arrange_listener(alg_widget host, algui_dock_arrange_fn cb, void* user);` |
+| `algui_dock_set_pane_key` | `ALG_API int32_t ALG_CALL algui_dock_set_pane_key(alg_widget host, alg_widget body, const char* key_utf8);` |
 | `algui_dock_set_pane_visible` | `ALG_API int32_t ALG_CALL algui_dock_set_pane_visible(alg_widget host, alg_widget body, int32_t visible);` |
 | `algui_dock_splitter_rect` | `ALG_API int32_t ALG_CALL algui_dock_splitter_rect(alg_widget host, alg_widget body, alg_rect* out);` |
 | `algui_dock_tab_rect` | `ALG_API int32_t ALG_CALL algui_dock_tab_rect(alg_widget host, alg_widget body, alg_rect* out);` |
@@ -1035,7 +1044,7 @@
 
 ## `algui_list_view.h`
 
-### list（72）
+### list（73）
 
 | 函数 | 原型 |
 |---|---|
@@ -1063,6 +1072,7 @@
 | `algui_list_view_on_activate` | `ALG_API void ALG_CALL algui_list_view_on_activate(alg_widget widget, algui_list_select_fn fn, void* user);` |
 | `algui_list_view_on_cell_edit` | `ALG_API void ALG_CALL algui_list_view_on_cell_edit(alg_widget widget, algui_list_edit_fn fn, void* user);` |
 | `algui_list_view_on_cell_select` | `ALG_API void ALG_CALL algui_list_view_on_cell_select(alg_widget widget, algui_list_view_cell_select_fn fn, void* user);` |
+| `algui_list_view_on_context_menu` | `ALG_API void ALG_CALL algui_list_view_on_context_menu(alg_widget widget, algui_list_view_context_menu_fn fn, void* user);` |
 | `algui_list_view_on_draw_cell` | `ALG_API void ALG_CALL algui_list_view_on_draw_cell(alg_widget widget, algui_list_draw_cell_fn fn, void* user);` |
 | `algui_list_view_on_draw_row` | `ALG_API void ALG_CALL algui_list_view_on_draw_row(alg_widget widget, algui_list_draw_row_fn fn, void* user);` |
 | `algui_list_view_on_select` | `ALG_API void ALG_CALL algui_list_view_on_select(alg_widget widget, algui_list_select_fn fn, void* user);` |
@@ -1725,10 +1735,11 @@
 
 ## `algui_tree.h`
 
-### tree（51）
+### tree（54）
 
 | 函数 | 原型 |
 |---|---|
+| `algui_tree_begin_update` | `ALG_API void ALG_CALL algui_tree_begin_update(alg_widget widget);` |
 | `algui_tree_check_rect` | `ALG_API int32_t ALG_CALL algui_tree_check_rect(alg_widget widget, int32_t id, alg_rect* out_rect);` |
 | `algui_tree_child_at` | `ALG_API int32_t ALG_CALL algui_tree_child_at(alg_widget widget, int32_t id, int32_t index);` |
 | `algui_tree_child_count` | `ALG_API int32_t ALG_CALL algui_tree_child_count(alg_widget widget, int32_t id);` |
@@ -1736,6 +1747,7 @@
 | `algui_tree_collapse_all` | `ALG_API void ALG_CALL algui_tree_collapse_all(alg_widget widget);` |
 | `algui_tree_content_height` | `ALG_API float ALG_CALL algui_tree_content_height(alg_widget widget);` |
 | `algui_tree_content_width` | `ALG_API float ALG_CALL algui_tree_content_width(alg_widget widget);` |
+| `algui_tree_end_update` | `ALG_API void ALG_CALL algui_tree_end_update(alg_widget widget);` |
 | `algui_tree_ensure_visible` | `ALG_API void ALG_CALL algui_tree_ensure_visible(alg_widget widget, int32_t id);` |
 | `algui_tree_expand` | `ALG_API int32_t ALG_CALL algui_tree_expand(alg_widget widget, int32_t id, int32_t expand);` |
 | `algui_tree_expand_all` | `ALG_API void ALG_CALL algui_tree_expand_all(alg_widget widget);` |

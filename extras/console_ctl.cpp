@@ -245,7 +245,6 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
             }
             if (d >= 0x80) {
                 if (console_utf8_punct_at(body, j)) break;
-                break;
             }
             ++j;
         }
@@ -282,8 +281,9 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
         *out_end = j;
         return true;
     };
-    auto valid_ipv4_at = [&](size_t pos, size_t* out_end) -> bool {
+    auto valid_ipv4_at = [&](size_t pos, size_t* out_end, int* out_first, int* out_second) -> bool {
         size_t j = pos;
+        int octets[4] = {0, 0, 0, 0};
         for (int part = 0; part < 4; ++part) {
             size_t digits = 0;
             int val = 0;
@@ -293,12 +293,16 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
                 ++j;
             }
             if (digits == 0 || val > 255) return false;
+            octets[part] = val;
             if (part < 3) {
                 if (j >= n || body[j] != '.') return false;
                 ++j;
             }
         }
+        if (j < n && (console_ascii_digit(static_cast<unsigned char>(body[j])) || body[j] == '.')) return false;
         *out_end = j;
+        if (out_first) *out_first = octets[0];
+        if (out_second) *out_second = octets[1];
         return true;
     };
     auto try_link_at = [&](size_t i, int32_t* kind, size_t* out_end) -> bool {
@@ -329,13 +333,19 @@ std::vector<ConsoleLinkSpan> console_scan_links(std::string_view body) {
                 return *out_end > i;
             }
         }
-        // IPv4（四段数字，可带 :端口/路径）
+        // IPv4（四段数字：避免把 0.1.3.0 / 1.0.0.1 这类裸版本号误判为链接，仅放行带 :端口 / 路径或常见内网/回环段）
         if (console_ascii_digit(static_cast<unsigned char>(body[i]))) {
             size_t e = i;
-            if (valid_ipv4_at(i, &e)) {
-                *kind = ALGUI_CONSOLE_LINK_URL;
-                *out_end = extend_url_tail(e);
-                return *out_end > i;
+            int o0 = 0, o1 = 0;
+            if (valid_ipv4_at(i, &e, &o0, &o1) && o0 > 0) {
+                const bool has_tail = (e < n && (body[e] == ':' || body[e] == '/'));
+                const bool local_ip = (o0 == 127 || o0 == 10 || (o0 == 192 && o1 == 168) ||
+                                       (o0 == 172 && o1 >= 16 && o1 <= 31));
+                if (has_tail || local_ip) {
+                    *kind = ALGUI_CONSOLE_LINK_URL;
+                    *out_end = extend_url_tail(e);
+                    return *out_end > i;
+                }
             }
         }
         // 裸域名（常见 TLD）
@@ -1072,9 +1082,10 @@ bool console_hit_char(alg_widget self, const ConsoleState& s, const ConsoleLayou
     return true;
 }
 
-/// 窗口坐标命中链接：返回行号 / 种类 / 目标文本。
+/// 窗口坐标命中链接：返回行号 / 种类 / 目标文本（及精确字节起止范围）。
 bool console_link_at(alg_widget self, const ConsoleState& s, const ConsoleLayout& geo, float wx,
-                     float wy, int32_t* out_row, int32_t* out_kind, std::string* out_target) {
+                     float wy, int32_t* out_row, int32_t* out_kind, std::string* out_target,
+                     int32_t* out_start = nullptr, int32_t* out_end = nullptr) {
     if (console_msg_style(self, s).bubble) return false;
     int32_t row = -1;
     int32_t off = 0;
@@ -1088,6 +1099,8 @@ bool console_link_at(alg_widget self, const ConsoleState& s, const ConsoleLayout
         if (off >= l.start && off < l.end) {
             if (out_row != nullptr) *out_row = row;
             if (out_kind != nullptr) *out_kind = l.kind;
+            if (out_start != nullptr) *out_start = l.start;
+            if (out_end != nullptr) *out_end = l.end;
             if (out_target != nullptr) {
                 *out_target = std::string(body.substr(static_cast<size_t>(l.start),
                                                       static_cast<size_t>(l.end - l.start)));
@@ -1783,23 +1796,14 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
             bool link_hit = false;
             int32_t link_row = -1;
             int32_t link_kind = 0;
+            int32_t ls = 0, le = 0;
             std::string link_target;
             if (geo.log.w > 0.0f && geo.log.h > 0.0f && lx >= geo.log.x && lx <= geo.log.x + geo.log.w &&
                 ly >= geo.log.y && ly <= geo.log.y + geo.log.h) {
-                link_hit = console_link_at(self, *state, geo, lx, ly, &link_row, &link_kind, &link_target);
+                link_hit = console_link_at(self, *state, geo, lx, ly, &link_row, &link_kind, &link_target,
+                                           &ls, &le);
             }
             if (link_hit) {
-                const std::string_view body = console_text_view(*state, console_row_at(*state, link_row));
-                int32_t ls = 0, le = 0;
-                for (const auto& l : console_scan_links(body)) {
-                    if (link_target.size() == static_cast<size_t>(l.end - l.start) &&
-                        body.substr(static_cast<size_t>(l.start), static_cast<size_t>(l.end - l.start)) ==
-                            link_target) {
-                        ls = l.start;
-                        le = l.end;
-                        break;
-                    }
-                }
                 if (!state->hover_link || state->hover_link_row != link_row ||
                     state->hover_link_start != ls || state->hover_link_end != le) {
                     redraw = true;
@@ -1888,10 +1892,11 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
             {
                 int32_t link_row = -1;
                 int32_t link_kind = 0;
+                int32_t ls = 0, le = 0;
                 std::string link_target;
                 if (geo.log.w > 0.0f && geo.log.h > 0.0f && lx >= geo.log.x &&
                     lx <= geo.log.x + geo.log.w && ly >= geo.log.y && ly <= geo.log.y + geo.log.h &&
-                    console_link_at(self, *state, geo, lx, ly, &link_row, &link_kind, &link_target)) {
+                    console_link_at(self, *state, geo, lx, ly, &link_row, &link_kind, &link_target, &ls, &le)) {
                     state->press_link = true;
                     state->press_link_kind = link_kind;
                     state->press_link_ctrl = info->ctrl != 0 ? 1 : 0;
@@ -1899,18 +1904,10 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                     state->hover_link = true;
                     state->hover_link_row = link_row;
                     state->hover_link_kind = link_kind;
+                    state->hover_link_start = ls;
+                    state->hover_link_end = le;
                     state->hover_wx = lx;
                     state->hover_wy = ly;
-                    const std::string_view bv = console_text_view(*state, console_row_at(*state, link_row));
-                    for (const auto& l : console_scan_links(bv)) {
-                        if (state->press_link_target.size() == static_cast<size_t>(l.end - l.start) &&
-                            bv.substr(static_cast<size_t>(l.start), static_cast<size_t>(l.end - l.start)) ==
-                                state->press_link_target) {
-                            state->hover_link_start = l.start;
-                            state->hover_link_end = l.end;
-                            break;
-                        }
-                    }
                     alg_widget_invalidate(self);
                     return 1;
                 }

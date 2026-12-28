@@ -50,7 +50,7 @@ function(algui_generate_exports directory)
     algui_color_palette_hit algui_color_palette_hit_at algui_color_palette_index
     algui_color_palette_set_color algui_combo_box_add_item algui_combo_box_find
     algui_combo_box_selected algui_console_add algui_console_add_ex algui_console_add_separator
-    algui_console_line_at algui_console_line_side algui_console_line_text algui_console_line_time
+    algui_console_line_at algui_console_line_side algui_console_line_text algui_console_line_time algui_console_link_at
     algui_console_selected algui_console_text algui_hyperlink_focus_link algui_hyperlink_hit
     algui_hyperlink_hover_link algui_image_view_hit algui_image_view_index algui_ip_address_field
     algui_ip_address_focus_field algui_list_view_add_group algui_list_view_add_row

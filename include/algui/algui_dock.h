@@ -72,7 +72,8 @@ ALG_API int32_t ALG_CALL algui_dock_preview_rect(alg_widget host, alg_rect* out)
  * unique within the main dock host. */
 ALG_API int32_t ALG_CALL algui_dock_set_pane_key(alg_widget host, alg_widget body, const char* key_utf8);
 /* 停靠布局变化回调（拖动分割条/面板布局重排后同步触发）。 */
-void ALG_CALL algui_dock_set_arrange_listener(alg_widget host, void (ALG_CALL* cb)(void*), void* user);
+typedef void (ALG_CALL *algui_dock_arrange_fn)(void* user);
+ALG_API void ALG_CALL algui_dock_set_arrange_listener(alg_widget host, algui_dock_arrange_fn cb, void* user);
 /* Export/import the complete dock layout as UTF-8 JSON: docked split tree,
  * tab groups and selection, split fractions, parked/auto-hidden panes, and
  * floating windows with their bounds and contents. Import matches panes by
