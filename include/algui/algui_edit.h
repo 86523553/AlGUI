@@ -72,6 +72,7 @@ ALG_API void ALG_CALL algui_edit_box_on_context_menu(alg_widget widget,
 ALG_API int32_t ALG_CALL algui_edit_box_copy(alg_widget widget);
 ALG_API int32_t ALG_CALL algui_edit_box_cut(alg_widget widget);
 ALG_API int32_t ALG_CALL algui_edit_box_paste(alg_widget widget);
+ALG_API int32_t ALG_CALL algui_edit_box_delete(alg_widget widget);
 ALG_API int32_t ALG_CALL algui_edit_box_select_all(alg_widget widget);
 /* 清空两级栈（`alg_widget_set_text` 也走它）。`EM_EMPTYUNDOBUFFER` 的等价物 */
 ALG_API void    ALG_CALL algui_edit_box_empty_undo(alg_widget widget);

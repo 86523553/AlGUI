@@ -247,6 +247,8 @@ alg_widget ALG_CALL algui_popup_open(const alg_popup_desc* desc) {
     // 底板只在顶层建一次；子层直接挂在同一个底板上（越晚添加越在上面）
     alg_widget catcher = g_open_catcher;
     if (catcher == 0) {
+        alg_window root_win = alg_widget_window(root);
+        alg_widget prev_focus = root_win != 0 ? alg_window_focused_widget(root_win) : 0;
         const alg_rect root_rect = alg_widget_get_bounds(root);
         catcher = alg_widget_create_ex(root, kPopupClass, &root_rect);
         if (catcher == 0) return 0;
@@ -258,6 +260,7 @@ alg_widget ALG_CALL algui_popup_open(const alg_popup_desc* desc) {
         cs->panel = 0;
         cs->parent_popup = 0;
         cs->close_on_outside = desc->close_on_outside != 0 ? 1 : 0;
+        cs->prev_focus = prev_focus;
         // 底板本身是全窗透明点外关闭层，不能把底下的 NativeHost 整块挖空；
         // 只有实际内容面板（kind == 1）作为不透明遮挡体参与原生视口裁剪。
         alg_widget_set_style_number(catcher, "native-occlude-transparent", 1.0f,
@@ -358,6 +361,8 @@ void ALG_CALL algui_popup_close(alg_widget popup) {
     if (popup == s->catcher || s->parent_popup == 0) {
         alg_widget catcher = s->catcher;
         alg_widget owner = s->owner;
+        PopupState* cs = popup_state(catcher);
+        alg_widget prev_focus = cs != nullptr ? cs->prev_focus : 0;
         alg_window win = alg_widget_window(catcher ? catcher : popup);
         const bool restore = should_restore_owner_focus(owner, catcher);
         if (g_open_catcher == catcher) {
@@ -373,7 +378,17 @@ void ALG_CALL algui_popup_close(alg_widget popup) {
         if (owner != 0 && algui_menu_popup_widget(owner) != 0) {
             algui_menu_close(owner);
         }
-        if (restore) alg_widget_set_focus(owner);
+        if (restore) {
+            if (owner != 0 && alg_widget_is_visible(owner) != 0) {
+                alg_widget_set_focus(owner);
+            } else if (prev_focus != 0 && alg_widget_kind_of(prev_focus) >= 0 &&
+                       alg_widget_window(prev_focus) == win &&
+                       alg_widget_is_visible(prev_focus) != 0) {
+                alg_widget_set_focus(prev_focus);
+            } else if (owner != 0) {
+                alg_widget_set_focus(owner);
+            }
+        }
         return;
     }
 

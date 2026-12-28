@@ -74,12 +74,14 @@ typedef struct algui_prop_row_desc {
     void*       user_data;        /* 调用方透传指针 */
 } algui_prop_row_desc;
 
-/* 回调：选中行变化 / 属性值被用户修改 / 点击 ... 按钮或色板「其它颜色...」 */
+/* 回调：选中行变化 / 属性值被用户修改 / 点击 ... 按钮或色板「其它颜色...」 / 右键菜单 */
 typedef void (ALG_CALL *algui_prop_grid_select_fn)(alg_widget grid, int32_t row, void* user);
 typedef void (ALG_CALL *algui_prop_grid_change_fn)(alg_widget grid, int32_t row,
                                                    const char* value_utf8, uint32_t color_argb,
                                                    void* user);
 typedef void (ALG_CALL *algui_prop_grid_action_fn)(alg_widget grid, int32_t row, void* user);
+typedef int32_t (ALG_CALL *algui_prop_grid_context_menu_fn)(alg_widget grid, int32_t row,
+                                                            float x, float y, void* user);
 
 /* 创建属性框控件（可聚焦、支持鼠标与方向键/PageUp/PageDown/Home/End/Enter/F2）。 */
 ALG_API alg_widget ALG_CALL algui_prop_grid_create(alg_widget parent, const alg_rect* bounds);
@@ -125,6 +127,8 @@ ALG_API float ALG_CALL algui_prop_grid_name_column_width(alg_widget grid);
 ALG_API int32_t ALG_CALL algui_prop_grid_begin_edit(alg_widget grid, int32_t row);
 ALG_API void ALG_CALL algui_prop_grid_commit_edit(alg_widget grid);
 ALG_API void ALG_CALL algui_prop_grid_cancel_edit(alg_widget grid);
+ALG_API int32_t ALG_CALL algui_prop_grid_editing_row(alg_widget grid);
+ALG_API alg_widget ALG_CALL algui_prop_grid_edit_box(alg_widget grid);
 ALG_API int32_t ALG_CALL algui_prop_grid_open_popup(alg_widget grid, int32_t row);
 /* 把 0x00RRGGBB 或特殊 sentinel 映射为经典 32 色中文名（黑色/白色/青蓝/默认底色/透明色/其它颜色）。 */
 ALG_API const char* ALG_CALL algui_prop_grid_color_name(uint32_t color_argb,
@@ -136,6 +140,9 @@ ALG_API void ALG_CALL algui_prop_grid_on_change(alg_widget grid, algui_prop_grid
                                                 void* user);
 ALG_API void ALG_CALL algui_prop_grid_on_action(alg_widget grid, algui_prop_grid_action_fn fn,
                                                 void* user);
+ALG_API void ALG_CALL algui_prop_grid_on_context_menu(alg_widget grid,
+                                                      algui_prop_grid_context_menu_fn fn,
+                                                      void* user);
 
 #ifdef __cplusplus
 } /* extern "C" */

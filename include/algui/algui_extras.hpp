@@ -576,11 +576,17 @@ public:
         algui_prop_grid_on_action(handle_, fn, user);
         return *this;
     }
+    PropertyGrid& on_context_menu(algui_prop_grid_context_menu_fn fn, void* user = nullptr) {
+        algui_prop_grid_on_context_menu(handle_, fn, user);
+        return *this;
+    }
 
-    int32_t  row_count() const { return algui_prop_grid_row_count(handle_); }
-    int32_t  selected() const { return algui_prop_grid_selected(handle_); }
-    int32_t  scroll_row() const { return algui_prop_grid_scroll_row(handle_); }
-    uint32_t color(int32_t row) const { return algui_prop_grid_get_color(handle_, row); }
+    int32_t    row_count() const { return algui_prop_grid_row_count(handle_); }
+    int32_t    selected() const { return algui_prop_grid_selected(handle_); }
+    int32_t    scroll_row() const { return algui_prop_grid_scroll_row(handle_); }
+    int32_t    editing_row() const { return algui_prop_grid_editing_row(handle_); }
+    alg_widget edit_box() const { return algui_prop_grid_edit_box(handle_); }
+    uint32_t   color(int32_t row) const { return algui_prop_grid_get_color(handle_, row); }
 };
 
 // 布局项、弹性容器、网格、锚定容器和滚动区。

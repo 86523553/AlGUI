@@ -2656,6 +2656,15 @@ int32_t ALG_CALL algui_edit_box_paste(alg_widget widget) {
     return edit_paste(widget, state, text) > 0 ? 1 : 0;
 }
 
+/// 删除选区（只读或无选区返回 0；保留撤销记录且不改写剪贴板）。
+int32_t ALG_CALL algui_edit_box_delete(alg_widget widget) {
+    auto* state = static_cast<EditBoxState*>(state_of(widget, kEditMagic));
+    if (state == nullptr) return 0;
+    if (style_flag(widget, ALGUI_STYLE_READONLY) != 0) return 0;
+    std::string text = widget_text(widget);
+    return edit_delete_selection(widget, state, text) ? 1 : 0;
+}
+
 /// 全选（与 Ctrl+A 同一套：锚点 0、光标到末尾；只读也能全选，便于复制）。
 int32_t ALG_CALL algui_edit_box_select_all(alg_widget widget) {
     auto* state = static_cast<EditBoxState*>(state_of(widget, kEditMagic));

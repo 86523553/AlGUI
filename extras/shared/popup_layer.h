@@ -23,6 +23,7 @@ struct PopupState {
     alg_widget parent_popup;   ///< 父层的内容容器（0 = 顶层）—— 子菜单就是靠它叠起来
     int32_t     close_on_outside;
     alg_window os_window;      ///< 非 NULL = 由独立跨窗口 OS 弹窗承载
+    alg_widget prev_focus;     ///< 顶层底板打开前宿主窗口的焦点控件（owner 不可见时归还）
 };
 
 PopupState* popup_state(alg_widget w) {

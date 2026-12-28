@@ -58,7 +58,7 @@ function(algui_generate_exports directory)
     algui_list_view_selection_anchor algui_list_view_sort_column algui_menu_add_item algui_menu_bar_add
     algui_menu_bar_open algui_message_dialog_hit_button algui_message_dialog_hover_button
     algui_message_dialog_radio_index algui_pie_chart_add_slice algui_prop_grid_add_row
-    algui_prop_grid_selected algui_roll_menu_group_index_of algui_roll_menu_item_index_of
+    algui_prop_grid_editing_row algui_prop_grid_selected algui_roll_menu_group_index_of algui_roll_menu_item_index_of
     algui_segmented_add algui_segmented_selected algui_sheet_tabs_active algui_sheet_tabs_add
     algui_splitter_add algui_splitter_handle_locked algui_splitter_orientation
     algui_status_bar_add_panel algui_status_bar_add_spring algui_tab_close_hit algui_tab_hit_test

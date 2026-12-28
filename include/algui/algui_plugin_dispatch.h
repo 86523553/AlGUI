@@ -1312,5 +1312,9 @@
 #define algui_list_view_on_context_menu (alg_plugin_host_api_()->pfn_algui_list_view_on_context_menu)
 #define algui_code_editor_set_diag_focus (alg_plugin_host_api_()->pfn_algui_code_editor_set_diag_focus)
 #define algui_dock_set_arrange_listener (alg_plugin_host_api_()->pfn_algui_dock_set_arrange_listener)
+#define algui_edit_box_delete (alg_plugin_host_api_()->pfn_algui_edit_box_delete)
+#define algui_prop_grid_editing_row (alg_plugin_host_api_()->pfn_algui_prop_grid_editing_row)
+#define algui_prop_grid_edit_box (alg_plugin_host_api_()->pfn_algui_prop_grid_edit_box)
+#define algui_prop_grid_on_context_menu (alg_plugin_host_api_()->pfn_algui_prop_grid_on_context_menu)
 
 #endif /* ALGUI_ALGUI_PLUGIN_DISPATCH_H */

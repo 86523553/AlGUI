@@ -211,12 +211,15 @@ struct PropGridState {
     int32_t     popup_kind  = 0;
 
     // 回调
-    algui_prop_grid_select_fn on_select = nullptr;
-    void*                     select_user = nullptr;
-    algui_prop_grid_change_fn on_change = nullptr;
-    void*                     change_user = nullptr;
-    algui_prop_grid_action_fn on_action = nullptr;
-    void*                     action_user = nullptr;
+    algui_prop_grid_select_fn       on_select = nullptr;
+    void*                           select_user = nullptr;
+    algui_prop_grid_change_fn       on_change = nullptr;
+    void*                           change_user = nullptr;
+    algui_prop_grid_action_fn       on_action = nullptr;
+    void*                           action_user = nullptr;
+    algui_prop_grid_context_menu_fn on_context_menu = nullptr;
+    void*                           context_menu_user = nullptr;
+    bool                            opening_context_menu = false;
 };
 
 PropGridState* prop_of(alg_widget w) {
@@ -495,8 +498,20 @@ alg_widget prop_ensure_edit(alg_widget self, PropGridState& s) {
         auto grid = alg_widget_from_user(user);
         auto* st = prop_of(grid);
         if (st == nullptr || st->edit_entering != 0) return;
+        if (st->opening_context_menu || algui_popup_top() != 0) return;
         if (st->edit_row < 0 || st->edit != w) return;
         prop_commit_edit_internal(grid, *st, false);
+    }, alg_widget_to_user(self));
+
+    algui_edit_box_on_context_menu(e, [](alg_widget /*w*/, float wx, float wy, void* user) -> int32_t {
+        auto grid = alg_widget_from_user(user);
+        auto* st = prop_of(grid);
+        if (st == nullptr || st->on_context_menu == nullptr) return 0;
+        const int32_t row = st->edit_row >= 0 ? st->edit_row : st->selected;
+        st->opening_context_menu = true;
+        const int32_t handled = st->on_context_menu(grid, row, wx, wy, st->context_menu_user);
+        st->opening_context_menu = false;
+        return handled != 0 ? 1 : 0;
     }, alg_widget_to_user(self));
 
     s.edit = e;
@@ -508,12 +523,16 @@ void prop_sync_edit_style(alg_widget self, alg_widget e) {
     const alg_color val_fg  = style_color(self, ALGUI_STYLE_PROP_VALUE_COLOR, kClassicValue);
     const alg_color acc_c   = style_color(self, ALGUI_STYLE_PROP_ACCENT, kModernAccentDef);
     const bool modern       = prop_border_style(self) != 0;
+    const alg_color sel_c   = modern ? alg_color{acc_c.r, acc_c.g, acc_c.b, 120}
+                                     : alg_color{0, 96, 192, 160};
     alg_widget_set_style_color_all(e, ALG_STYLE_BACKGROUND, cell_bg);
     alg_widget_set_style_color_all(e, ALG_STYLE_TEXT_COLOR, val_fg);
     alg_widget_set_style_color_all(e, ALGUI_STYLE_CARET_COLOR, modern ? acc_c : val_fg);
-    alg_widget_set_style_color_all(e, ALGUI_STYLE_SELECTION_COLOR,
-                                   modern ? alg_color{acc_c.r, acc_c.g, acc_c.b, 120}
-                                          : alg_color{0, 96, 192, 160});
+    alg_widget_set_style_color_all(e, ALGUI_STYLE_SELECTION_COLOR, sel_c);
+    alg_widget_set_style_number(e, ALGUI_STYLE_SELECTION_KEEP_ON_BLUR, 1.0f, ALG_STYLE_ANY_STATE);
+    alg_widget_set_style_color_all(e, ALGUI_STYLE_SELECTION_BLURRED_COLOR,
+                                   alg_color{sel_c.r, sel_c.g, sel_c.b,
+                                             static_cast<uint8_t>(sel_c.a * 2 / 3)});
     alg_widget_set_font_size(e, style_num(self, ALG_STYLE_FONT_SIZE, 12.0f));
     const char* fam = alg_widget_style_string(self, ALG_STYLE_FONT_FAMILY, "", ALG_STYLE_ANY_STATE);
     if (fam != nullptr && fam[0] != '\0') alg_widget_set_font_family(e, fam);
@@ -1807,6 +1826,33 @@ int32_t ALG_CALL prop_grid_proc(alg_widget self, int32_t event, const alg_widget
             return 1;
         }
 
+        case ALG_WE_POINTER_DOWN_RIGHT: {
+            if (info == nullptr) return 0;
+            const PropGeo g = prop_layout(self, *s);
+            const float wx = g.body.x + info->x;
+            const float wy = g.body.y + info->y;
+            int32_t row = -1;
+            if (!g.vis.empty() && wx >= g.grid.x && wx <= g.grid.x + g.grid.w
+                && wy >= g.grid.y && wy < g.grid.y + g.grid.h) {
+                const int32_t total = static_cast<int32_t>(g.vis.size());
+                const int32_t vpos = s->scroll_row + static_cast<int32_t>(std::floor((wy - g.grid.y) / g.pitch));
+                if (vpos >= 0 && vpos < total) {
+                    row = g.vis[static_cast<size_t>(vpos)];
+                }
+            }
+            if (row >= 0 && row != s->selected) {
+                prop_select_row(self, *s, row, false);
+            }
+            alg_widget_set_focus(self);
+            if (s->on_context_menu != nullptr) {
+                s->opening_context_menu = true;
+                const int32_t handled = s->on_context_menu(self, row, wx, wy, s->context_menu_user);
+                s->opening_context_menu = false;
+                return handled != 0 ? 1 : 0;
+            }
+            return 0;
+        }
+
         case ALG_WE_POINTER_MOVE: {
             if (info == nullptr) return 0;
             const PropGeo g = prop_layout(self, *s);
@@ -1918,6 +1964,45 @@ int32_t ALG_CALL prop_grid_proc(alg_widget self, int32_t event, const alg_widget
             if (info == nullptr) return 0;
             const PropGeo g = prop_layout(self, *s);
             if (g.vis.empty()) return 0;
+
+            // Shift+F10 / Apps 键触发上下文菜单
+            const bool apps_key = (info->key == ALG_KEY_NONE) &&
+                                  (info->key_code == 0x5D /*VK_APPS*/ || info->key_code == 0xFF67 /*XK_Menu*/) &&
+                                  info->shift == 0 && info->ctrl == 0 && info->alt == 0;
+            const bool shift_f10 = (info->key == ALG_KEY_NONE) &&
+                                   info->shift != 0 && info->ctrl == 0 && info->alt == 0 &&
+                                   (info->key_code == 0x79 /*VK_F10*/ || info->key_code == 0xFFC7 /*XK_F10*/);
+            if ((apps_key || shift_f10) && s->on_context_menu != nullptr) {
+                alg_rect rr{};
+                float ax = g.body.x + g.body.w * 0.5f;
+                float ay = g.body.y + g.pitch;
+                if (s->selected >= 0 && prop_row_rect_window(self, *s, s->selected, rr)) {
+                    ax = rr.x + g.gutter_w + g.name_col + 8.0f;
+                    ay = rr.y + rr.h;
+                }
+                s->opening_context_menu = true;
+                const int32_t handled = s->on_context_menu(self, s->selected, ax, ay, s->context_menu_user);
+                s->opening_context_menu = false;
+                return handled != 0 ? 1 : 0;
+            }
+
+            // Ctrl+C：未进入行内编辑时直接复制当前选中属性的值文本
+            if (info->ctrl != 0 && info->alt == 0 && info->shift == 0 && s->edit_row < 0 &&
+                (info->key_code == 'C' || info->key_code == 'c') &&
+                s->selected >= 0 && s->selected < static_cast<int32_t>(s->rows.size())) {
+                const PropRow& r = s->rows[static_cast<size_t>(s->selected)];
+                if (r.kind != ALGUI_PROP_CATEGORY) {
+                    if (alg_window win = alg_widget_window(self)) {
+                        const char* copy_txt = (r.kind == ALGUI_PROP_COLOR && r.value.empty())
+                            ? classic_color_name(r.color_argb,
+                                                 (r.flags & ALGUI_PROP_FLAG_COLOR_TRANSPARENT) != 0u)
+                            : r.value.c_str();
+                        (void)alg_clipboard_set_text(win, copy_txt);
+                        return 1;
+                    }
+                }
+            }
+
             const int32_t last_v = static_cast<int32_t>(g.vis.size()) - 1;
             int32_t cur_v = prop_find_visible_pos(g.vis, s->selected);
             if (cur_v < 0) cur_v = 0;
@@ -1975,6 +2060,27 @@ int32_t ALG_CALL prop_grid_proc(alg_widget self, int32_t event, const alg_widget
                 default:
                     return 0;
             }
+        }
+
+        case ALG_WE_TEXT_INPUT: {
+            if (info == nullptr || info->text_utf8 == nullptr || info->text_utf8[0] == '\0') return 0;
+            // 控制字符 0x03（Ctrl+C）：兼容以字符事件送达的测试与平台路径
+            if (info->ctrl != 0 && info->alt == 0 && s->edit_row < 0 &&
+                static_cast<unsigned char>(info->text_utf8[0]) == 0x03u &&
+                s->selected >= 0 && s->selected < static_cast<int32_t>(s->rows.size())) {
+                const PropRow& r = s->rows[static_cast<size_t>(s->selected)];
+                if (r.kind != ALGUI_PROP_CATEGORY) {
+                    if (alg_window win = alg_widget_window(self)) {
+                        const char* copy_txt = (r.kind == ALGUI_PROP_COLOR && r.value.empty())
+                            ? classic_color_name(r.color_argb,
+                                                 (r.flags & ALGUI_PROP_FLAG_COLOR_TRANSPARENT) != 0u)
+                            : r.value.c_str();
+                        (void)alg_clipboard_set_text(win, copy_txt);
+                        return 1;
+                    }
+                }
+            }
+            return 0;
         }
 
         case ALG_WE_FOCUS_IN:
@@ -2196,6 +2302,17 @@ ALG_API void ALG_CALL algui_prop_grid_cancel_edit(alg_widget grid) {
     prop_cancel_edit_internal(grid, *s);
 }
 
+ALG_API int32_t ALG_CALL algui_prop_grid_editing_row(alg_widget grid) {
+    auto* s = prop_of(grid);
+    return s != nullptr ? s->edit_row : -1;
+}
+
+ALG_API alg_widget ALG_CALL algui_prop_grid_edit_box(alg_widget grid) {
+    auto* s = prop_of(grid);
+    if (s == nullptr || s->edit_row < 0) return 0;
+    return s->edit;
+}
+
 ALG_API int32_t ALG_CALL algui_prop_grid_open_popup(alg_widget grid, int32_t row) {
     auto* s = prop_of(grid);
     if (s == nullptr) return 0;
@@ -2229,6 +2346,15 @@ ALG_API void ALG_CALL algui_prop_grid_on_action(alg_widget grid, algui_prop_grid
     if (s == nullptr) return;
     s->on_action = fn;
     s->action_user = user;
+}
+
+ALG_API void ALG_CALL algui_prop_grid_on_context_menu(alg_widget grid,
+                                                      algui_prop_grid_context_menu_fn fn,
+                                                      void* user) {
+    auto* s = prop_of(grid);
+    if (s == nullptr) return;
+    s->on_context_menu = fn;
+    s->context_menu_user = user;
 }
 
 } // extern "C"

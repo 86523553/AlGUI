@@ -2,7 +2,7 @@
 
 函数按头文件和名称前缀分组。参数说明见[公共头文件](../include/algui)，接入步骤见[上手教程](getting-started.md)。
 
-合计 **1310 个函数**、7 个不透明句柄类型、141 个 `ALG_*` 常量。
+合计 **1314 个函数**、7 个不透明句柄类型、141 个 `ALG_*` 常量。
 
 ## 不透明句柄类型
 
@@ -781,7 +781,7 @@
 
 ## `algui_edit.h`
 
-### edit（31）
+### edit（32）
 
 | 函数 | 原型 |
 |---|---|
@@ -793,6 +793,7 @@
 | `algui_edit_box_clear_selection` | `ALG_API void ALG_CALL algui_edit_box_clear_selection(alg_widget widget);` |
 | `algui_edit_box_copy` | `ALG_API int32_t ALG_CALL algui_edit_box_copy(alg_widget widget);` |
 | `algui_edit_box_cut` | `ALG_API int32_t ALG_CALL algui_edit_box_cut(alg_widget widget);` |
+| `algui_edit_box_delete` | `ALG_API int32_t ALG_CALL algui_edit_box_delete(alg_widget widget);` |
 | `algui_edit_box_edit_count` | `ALG_API int32_t ALG_CALL algui_edit_box_edit_count(alg_widget widget);` |
 | `algui_edit_box_empty_undo` | `ALG_API void ALG_CALL algui_edit_box_empty_undo(alg_widget widget);` |
 | `algui_edit_box_focus` | `ALG_API void ALG_CALL algui_edit_box_focus(alg_widget widget);` |
@@ -1564,7 +1565,7 @@
 
 ## `algui_property_grid.h`
 
-### prop（31）
+### prop（34）
 
 | 函数 | 原型 |
 |---|---|
@@ -1577,12 +1578,15 @@
 | `algui_prop_grid_color_name` | `ALG_API const char* ALG_CALL algui_prop_grid_color_name(uint32_t color_argb, int32_t transparent_default);` |
 | `algui_prop_grid_commit_edit` | `ALG_API void ALG_CALL algui_prop_grid_commit_edit(alg_widget grid);` |
 | `algui_prop_grid_create` | `ALG_API alg_widget ALG_CALL algui_prop_grid_create(alg_widget parent, const alg_rect* bounds);` |
+| `algui_prop_grid_edit_box` | `ALG_API alg_widget ALG_CALL algui_prop_grid_edit_box(alg_widget grid);` |
+| `algui_prop_grid_editing_row` | `ALG_API int32_t ALG_CALL algui_prop_grid_editing_row(alg_widget grid);` |
 | `algui_prop_grid_get_color` | `ALG_API uint32_t ALG_CALL algui_prop_grid_get_color(alg_widget grid, int32_t row);` |
 | `algui_prop_grid_get_flags` | `ALG_API uint32_t ALG_CALL algui_prop_grid_get_flags(alg_widget grid, int32_t row);` |
 | `algui_prop_grid_get_value` | `ALG_API int32_t ALG_CALL algui_prop_grid_get_value(alg_widget grid, int32_t row, char* buf, int32_t cap);` |
 | `algui_prop_grid_name_column_width` | `ALG_API float ALG_CALL algui_prop_grid_name_column_width(alg_widget grid);` |
 | `algui_prop_grid_on_action` | `ALG_API void ALG_CALL algui_prop_grid_on_action(alg_widget grid, algui_prop_grid_action_fn fn, void* user);` |
 | `algui_prop_grid_on_change` | `ALG_API void ALG_CALL algui_prop_grid_on_change(alg_widget grid, algui_prop_grid_change_fn fn, void* user);` |
+| `algui_prop_grid_on_context_menu` | `ALG_API void ALG_CALL algui_prop_grid_on_context_menu(alg_widget grid, algui_prop_grid_context_menu_fn fn, void* user);` |
 | `algui_prop_grid_on_select` | `ALG_API void ALG_CALL algui_prop_grid_on_select(alg_widget grid, algui_prop_grid_select_fn fn, void* user);` |
 | `algui_prop_grid_open_popup` | `ALG_API int32_t ALG_CALL algui_prop_grid_open_popup(alg_widget grid, int32_t row);` |
 | `algui_prop_grid_row_count` | `ALG_API int32_t ALG_CALL algui_prop_grid_row_count(alg_widget grid);` |
