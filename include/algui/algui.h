@@ -755,6 +755,16 @@ ALG_API int32_t ALG_CALL alg_canvas_draw_text_effect(alg_canvas* canvas, alg_wid
 ALG_API alg_size ALG_CALL alg_canvas_measure_text(alg_canvas* canvas, alg_widget owner,
                                                  const char* text_utf8, float max_width);
 
+/* 查询画布排版后的行数与最宽行宽。返回 1 成功；0 表示后端不提供。 */
+ALG_API int32_t ALG_CALL alg_canvas_measure_text_lines(alg_canvas* canvas, alg_widget owner,
+                                                       const char* text_utf8, float max_width,
+                                                       int32_t* out_lines, float* out_widest);
+
+/* 返回画布排版后每个可视行的 UTF-8 字节起始偏移（含首行 0），返回总行数。 */
+ALG_API int32_t ALG_CALL alg_canvas_text_line_starts(alg_canvas* canvas, alg_widget owner,
+                                                     const char* text_utf8, float max_width,
+                                                     int32_t* out_offsets, int32_t cap);
+
 /* 系统剪贴板的纯文本接口。内部使用 UTF-8，行尾为 LF，Windows 后端自动转换 CRLF。
    alg_clipboard_get_text(win, NULL, 0) 查询字节数，不包括结尾的 NUL。
    提供缓冲区时，成功返回写入字节数并补 NUL。无文本、空间不足或 X11 等待超时时返回 0。

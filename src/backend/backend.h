@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace alg {
 
@@ -229,6 +230,12 @@ public:
         (void)run;
         (void)max_width;
         return TextLineMetrics{0, 0.0f};   // 0 = "这个后端给不出"
+    }
+    /// 排版后每个可视行的 UTF-8 字节起始偏移；空表示后端不提供。
+    virtual std::vector<int32_t> text_line_starts(const TextRun& run, float max_width) {
+        (void)run;
+        (void)max_width;
+        return {};
     }
     virtual void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) = 0;
     virtual void draw_edit_line(const TextRun& run, const RectF& rect, Color color) = 0;

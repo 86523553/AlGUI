@@ -2983,6 +2983,23 @@ void ALG_CALL algui_code_editor_select_all(alg_widget widget) {
     select_all_rows(widget, *editor);
 }
 
+int32_t ALG_CALL algui_code_editor_select_row(alg_widget widget, int32_t row) {
+    auto* editor = code_of(widget);
+    if (!editor || editor->rows.empty()) return 0;
+    if (row < 0 || row >= static_cast<int32_t>(editor->rows.size())) return 0;
+    if (editor->row >= 0 || editor->editing_param) finish(widget, *editor, true, false);
+    reset_drag_state(*editor);
+    set_single_row_range(*editor, row, row);
+    editor->selection.anchor = row;
+    editor->selection.focus = row;
+    editor->selection.all = false;
+    editor->active_row = row;
+    editor->active_col = 0;
+    alg_widget_set_focus(widget);
+    alg_widget_invalidate(widget);
+    return 1;
+}
+
 void ALG_CALL algui_code_editor_clear_selection(alg_widget widget) {
     auto* editor = code_of(widget);
     if (!editor) return;

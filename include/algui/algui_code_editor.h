@@ -298,6 +298,8 @@ ALG_API int32_t ALG_CALL algui_code_editor_visible_row_count(alg_widget editor);
 
 /* 代码页行级选区与剪贴板接口（支持单区间 / Ctrl 多区间选行、整页全选与完整流程块复制剪切粘贴删除）。 */
 ALG_API void    ALG_CALL algui_code_editor_select_all(alg_widget editor);
+/* 整行选中：清除其它选区并把指定逻辑行设为整行高亮（用于程序树定位资源等场景）。 */
+ALG_API int32_t ALG_CALL algui_code_editor_select_row(alg_widget editor, int32_t row);
 ALG_API void    ALG_CALL algui_code_editor_clear_selection(alg_widget editor);
 ALG_API int32_t ALG_CALL algui_code_editor_has_row_selection(alg_widget editor);
 ALG_API int32_t ALG_CALL algui_code_editor_is_row_selected(alg_widget editor, int32_t row);

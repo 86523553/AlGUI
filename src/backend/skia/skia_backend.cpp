@@ -247,6 +247,7 @@ public:
                                 float blur_sigma, float spread, Color c) override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     TextLineMetrics measure_text_lines(const TextRun& run, float max_width) override;
+    std::vector<int32_t> text_line_starts(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
     void  draw_edit_line(const TextRun& run, const RectF& rect, Color color) override;
     bool  draw_text_sized(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v,
@@ -1525,6 +1526,21 @@ TextLineMetrics SkiaSurface::measure_text_lines(const TextRun& run, float max_wi
         backend_.layout_text(run, max_width, to_sk(rgba(255, 255, 255, 255)));
     if (layout == nullptr) return TextLineMetrics{0, 0.0f};
     return TextLineMetrics{layout->lines, layout->widest};
+}
+
+std::vector<int32_t> SkiaSurface::text_line_starts(const TextRun& run, float max_width) {
+    std::vector<int32_t> out;
+    if (run.text == nullptr || run.style == nullptr || run.text->empty()) return out;
+    const SkiaBackend::Layout* layout =
+        backend_.layout_text(run, max_width, to_sk(rgba(255, 255, 255, 255)));
+    if (layout == nullptr || !layout->paragraph) return out;
+    std::vector<tlp::LineMetrics> lines;
+    layout->paragraph->getLineMetrics(lines);
+    if (lines.empty()) return out;
+    std::vector<size_t> starts;
+    starts.reserve(lines.size());
+    for (const auto& lm : lines) starts.push_back(static_cast<size_t>(lm.fStartIndex));
+    return alg::utf16_starts_to_utf8_offsets(run.text->utf8(), starts);
 }
 
 void SkiaSurface::draw_edit_line(const TextRun& run, const RectF& rect, Color color) {

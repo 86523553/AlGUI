@@ -226,6 +226,7 @@ public:
                                   float angle_deg, float glow_sigma) override;
     SizeF measure_text(const TextRun& run, float max_width) override;
     TextLineMetrics measure_text_lines(const TextRun& run, float max_width) override;
+    std::vector<int32_t> text_line_starts(const TextRun& run, float max_width) override;
     void  draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) override;
     void  draw_edit_line(const TextRun& run, const RectF& rect, Color color) override;
     bool  draw_text_weighted(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v,
@@ -1646,6 +1647,26 @@ TextLineMetrics D2DSurface::measure_text_lines(const TextRun& run, float max_wid
     DWRITE_TEXT_METRICS metrics{};
     if (!layout || FAILED(layout->GetMetrics(&metrics))) return {0, 0.0f};
     return {static_cast<int32_t>(metrics.lineCount), metrics.widthIncludingTrailingWhitespace};
+}
+
+std::vector<int32_t> D2DSurface::text_line_starts(const TextRun& run, float max_width) {
+    std::vector<int32_t> out;
+    if (run.text == nullptr) return out;
+    IDWriteTextLayout* layout = backend_.text_layout(run, max_width);
+    if (layout == nullptr) return out;
+    DWRITE_TEXT_METRICS tm{};
+    if (FAILED(layout->GetMetrics(&tm)) || tm.lineCount == 0) return out;
+    std::vector<DWRITE_LINE_METRICS> lm(tm.lineCount);
+    UINT32 actual = 0;
+    if (FAILED(layout->GetLineMetrics(lm.data(), tm.lineCount, &actual)) || actual == 0) return out;
+    std::vector<size_t> starts;
+    starts.reserve(actual);
+    size_t u16 = 0;
+    for (UINT32 i = 0; i < actual; ++i) {
+        starts.push_back(u16);
+        u16 += static_cast<size_t>(lm[i].length);
+    }
+    return alg::utf16_starts_to_utf8_offsets(run.text->utf8(), starts);
 }
 
 void D2DSurface::draw_text(const TextRun& run, const RectF& rect, Color c, HAlign h, VAlign v) {
