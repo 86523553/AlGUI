@@ -36,7 +36,7 @@ constexpr alg_color kTreeHover  {238, 240, 248, 255};
 constexpr alg_color kTreeSelect {226, 230, 250, 255};
 constexpr alg_color kTreeLine   {196, 202, 212, 255};
 constexpr alg_color kTreeStripe {250, 250, 252, 255};   ///< 隔行底色（默认极淡）
-constexpr alg_color kTreeBoxFg  {110, 118, 133, 255};
+constexpr alg_color kTreeBoxFg  {82, 90, 106, 255};
 constexpr alg_color kTreeCheckFg{79, 70, 229, 255};
 
 // 节点图标可按展开和选中状态分别设置。
@@ -335,7 +335,7 @@ float tree_indent(alg_widget self) {
     return style_num(self, ALGUI_STYLE_TREE_INDENT, 18.0f);
 }
 float tree_box_size(alg_widget self) {
-    return style_num(self, ALGUI_STYLE_TREE_BOX, 13.0f);
+    return style_num(self, ALGUI_STYLE_TREE_BOX, 16.0f);
 }
 float tree_check_size(alg_widget self) {
     return style_num(self, ALGUI_STYLE_TREE_CHECK_BOX, 16.0f);
@@ -785,14 +785,25 @@ void tree_paint(alg_widget self, TreeState& s, alg_canvas* canvas) {
             }
         }
 
-        // 加减框：现代 Fluent 细折线（展开 ∨ / 收起 ›，任意 DPI 清晰）
+        // 展开/收起按钮：圆角方框 +（收起）/ −（展开），单色线性，悬停/选中跟随主题色
         if (sl.box.w > 0.0f) {
             const bool open = e.id < static_cast<int32_t>(s.expanded.size()) &&
                               s.expanded[static_cast<size_t>(e.id)] != 0;
             const float cx = sl.box.x + sl.box.w * 0.5f;
             const float cy = sl.box.y + sl.box.h * 0.5f;
-            const float arm = std::clamp(box * 0.27f, 3.0f, 4.5f);
-            draw_fluent_chevron(canvas, cx, cy, open ? 3 : 1, arm, 1.3f, box_c);
+            const float inset = 1.0f;
+            const alg_rect frame{sl.box.x + inset, sl.box.y + inset,
+                                 std::max(2.0f, sl.box.w - inset * 2.0f),
+                                 std::max(2.0f, sl.box.h - inset * 2.0f)};
+            alg_canvas_stroke_round_rect(canvas, &frame, 3.2f, box_c, 1.3f);
+            const float arm = std::clamp(box * 0.22f, 3.0f, 3.6f);
+            const float thick = 1.6f;
+            const alg_rect hbar{cx - arm, cy - thick * 0.5f, arm * 2.0f, thick};
+            alg_canvas_fill_round_rect(canvas, &hbar, thick * 0.5f, box_c);
+            if (!open) {
+                const alg_rect vbar{cx - thick * 0.5f, cy - arm, thick, arm * 2.0f};
+                alg_canvas_fill_round_rect(canvas, &vbar, thick * 0.5f, box_c);
+            }
         }
 
         if (sl.check.w > 0.0f) {
