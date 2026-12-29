@@ -6,12 +6,15 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace alg {
 
 /// UTF-8 → UTF-16。严格校验（拒绝过长编码 / 代理区 / >U+10FFFF），
 /// 非法字节序列替换为 U+FFFD，绝不截断后续内容。
 std::u16string utf8_to_utf16(std::string_view utf8);
+/// 把 UTF-16 码元下标（如 DirectWrite/SkParagraph 行首位置）换算成 UTF-8 字节偏移；下标单调不减。
+std::vector<int32_t> utf16_starts_to_utf8_offsets(std::string_view utf8, const std::vector<size_t>& u16_starts);
 
 /// 文本存储：UTF-8 是唯一事实来源，UTF-16 按需转换并缓存（带 revision）。
 /// 渲染层用 revision 做 layout 缓存键，避免每帧重复转换与重复排版。

@@ -20,7 +20,7 @@
 namespace {
 
 constexpr uint32_t kConsoleMagic = 0x434F4E53u;   // 'CONS'
-constexpr int32_t kConsoleTextCap = 2048;
+constexpr int32_t kConsoleTextCap = 32768;
 constexpr int32_t kConsoleTimeCap = 128;
 
 // 日志文本保存在共享缓冲区，行记录只保存偏移和长度。
@@ -78,6 +78,9 @@ struct ConsoleState {
     int32_t sel_focus_off = 0;      ///< 选区焦点在行正文里的 UTF-8 字节偏移
     bool    sel_drag = false;       ///< 按住左键拖选中
     bool    sel_dragged = false;    ///< 本次按下后是否真的拖动过（没拖 = 单击整行选中）
+    float   sel_ptr_x = 0.0f;       ///< 拖选时最近一次指针局部坐标（用于自动滚动）
+    float   sel_ptr_y = 0.0f;
+    int32_t sel_scroll_dir = 0;     ///< 拖选自动滚动方向：-1 上，+1 下，0 不动
     bool    sel_shift = false;      ///< 本次按下时是否带 Shift
     int32_t stick = 1;              ///< 缓存的"是否贴底"（用来判变化时发回调）
     // 链接（URL / 绝对路径）悬停与点击状态
@@ -457,6 +460,22 @@ int32_t console_wrapped_lines(alg_canvas* canvas, alg_widget self, std::string_v
     const alg_size one = console_measure_once(canvas, self, "Ag", 1e6f);
     if (out_line_h != nullptr) *out_line_h = one.h;
     const std::string text(para);
+    // 优先用排版后端的精确行数，避免按“总高 / 单行高”四舍五入导致行高分配偏差。
+    if (canvas != nullptr) {
+        int32_t n = 0;
+        float widest = 0.0f;
+        if (alg_canvas_measure_text_lines(canvas, self, text.c_str(), max_w, &n, &widest) != 0 &&
+            n > 0) {
+            return n;
+        }
+    } else if (alg_widget_window(self) != 0) {
+        int32_t n = 0;
+        float widest = 0.0f;
+        if (alg_window_measure_text_lines(alg_widget_window(self), self, text.c_str(), max_w,
+                                          &n, &widest) != 0 && n > 0) {
+            return n;
+        }
+    }
     const alg_size sz = console_measure_once(canvas, self, text.c_str(), max_w);
     const float line = one.h > 0.0f ? one.h : sz.h;
     if (sz.h <= 0.0f || line <= 0.0f) return 1;
@@ -496,7 +515,11 @@ float console_line_h(alg_canvas* canvas, alg_widget self, ConsoleState& s) {
 /// 折行宽度：视口宽 − 左右留白
 float console_wrap_w(alg_widget self, const ConsoleState& s) {
     const float pad_x = style_num(self, ALGUI_STYLE_CONSOLE_PAD_X, 6.0f);
-    const float w = s.vp.view_w - pad_x * 2.0f;
+    const float gutter = style_num(self, ALGUI_STYLE_CONSOLE_GUTTER_W, 76.0f);
+    // 正文从时间栏右侧开始（无时间栏时从左侧留白开始），可用宽度必须扣掉左侧占位与右侧留白，
+    // 否则测量折行宽与绘制可用宽不一致，长文本会多折行、行高算少而重叠/被裁切。
+    const float left = gutter > 0.0f ? gutter : pad_x;
+    const float w = s.vp.view_w - left - pad_x;
     return w > 1.0f ? w : 1.0f;
 }
 
@@ -833,7 +856,9 @@ void console_layout(alg_canvas* canvas, alg_widget self, ConsoleState& s, const 
     if (out != nullptr) {
         out->log = alg_rect{body.x, body.y, body.w, log_h};
         out->input = alg_rect{body.x, body.y + log_h, body.w, input_h};
-        const float w = content_w - pad_x * 2.0f;
+        const float gutter = style_num(self, ALGUI_STYLE_CONSOLE_GUTTER_W, 76.0f);
+        const float left = gutter > 0.0f ? gutter : pad_x;
+        const float w = content_w - left - pad_x;
         out->wrap_w = w > 1.0f ? w : 1.0f;
         out->line_h = console_line_h(canvas, self, s);
     }
@@ -939,6 +964,29 @@ std::vector<ConsoleTextLine> console_text_lines(alg_canvas* canvas, alg_widget s
     if (wrap_w <= 1.0f) {
         out.push_back(ConsoleTextLine{0, total});
         return out;
+    }
+    // 有画布时直接采用排版后端的真实行首位置，确保选区底色/链接分段与文字完全一致。
+    if (canvas != nullptr) {
+        std::vector<int32_t> starts(8192);
+        const std::string text(body);
+        const int32_t n = alg_canvas_text_line_starts(canvas, self, text.c_str(), wrap_w,
+                                                      starts.data(), static_cast<int32_t>(starts.size()));
+        if (n > 0) {
+            const int32_t m = n < static_cast<int32_t>(starts.size()) ? n : static_cast<int32_t>(starts.size());
+            for (int32_t i = 0; i < m; ++i) {
+                int32_t a = starts[static_cast<size_t>(i)];
+                int32_t b = (i + 1 < m) ? starts[static_cast<size_t>(i + 1)] : total;
+                if (a < 0) a = 0;
+                if (b > total) b = total;
+                while (b > a && (body[static_cast<size_t>(b - 1)] == '\n' ||
+                                 body[static_cast<size_t>(b - 1)] == '\r')) {
+                    --b;
+                }
+                if (b < a) b = a;
+                out.push_back(ConsoleTextLine{a, b});
+            }
+            if (!out.empty()) return out;
+        }
     }
     std::vector<int32_t> bounds;
     bounds.push_back(0);
@@ -1346,8 +1394,10 @@ void console_paint_char_selection(alg_canvas* canvas, alg_widget self, const Con
     if (begin >= end) return;
     const std::vector<ConsoleTextLine> lines = console_text_lines(canvas, self, body, wrap_w);
     if (lines.empty()) return;
-    const int32_t engine_lines = console_wrapped_lines(canvas, self, body, wrap_w, nullptr);
-    const float per = row_rect.h / static_cast<float>(engine_lines > 0 ? engine_lines : 1);
+    float text_lh = 0.0f;
+    const int32_t engine_lines = console_wrapped_lines(canvas, self, body, wrap_w, &text_lh);
+    const float per = text_lh > 0.0f ? text_lh
+                                     : row_rect.h / static_cast<float>(engine_lines > 0 ? engine_lines : 1);
     if (per <= 0.0f) return;
     for (size_t k = 0; k < lines.size(); ++k) {
         const ConsoleTextLine& ln = lines[k];
@@ -1378,8 +1428,10 @@ void console_paint_row_links(alg_canvas* canvas, alg_widget self, const ConsoleS
         alg_canvas_draw_text(canvas, self, tmp.c_str(), &pr, base, ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
         return;
     }
-    const int32_t engine_lines = console_wrapped_lines(canvas, self, body, text_w, nullptr);
-    const float per = row_rect.h / static_cast<float>(engine_lines > 0 ? engine_lines : 1);
+    float text_lh = 0.0f;
+    const int32_t engine_lines = console_wrapped_lines(canvas, self, body, text_w, &text_lh);
+    const float per = text_lh > 0.0f ? text_lh
+                                     : row_rect.h / static_cast<float>(engine_lines > 0 ? engine_lines : 1);
     const alg_color link_c = alg_widget_style_color(self, ALGUI_STYLE_HYPERLINK_COLOR,
                                                     alg_color{96, 165, 250, 255}, state);
     const alg_color link_hover = alg_widget_style_color(self, ALGUI_STYLE_HYPERLINK_HOVER_COLOR,
@@ -1493,7 +1545,7 @@ void console_paint_row(alg_canvas* canvas, alg_widget self, ConsoleState& s, int
     if (r.separator != 0) {
         const std::string_view body = console_text_view(s, r);
         if (body.empty()) return;
-        const float content_w = wrap_w > 0.0f ? wrap_w + pad_x * 2.0f : row_rect.w;
+        const float content_w = s.vp.view_w > 1.0f ? s.vp.view_w : row_rect.w;
         const alg_color sc = alg_widget_style_color(self, ALGUI_STYLE_CONSOLE_SEP_FG,
                                                     alg_color{107, 114, 128, 255}, state);
         const alg_rect sr{row_rect.x, row_rect.y, content_w, row_rect.h};
@@ -1508,7 +1560,7 @@ void console_paint_row(alg_canvas* canvas, alg_widget self, ConsoleState& s, int
     // 悬停复制按钮。
     if (r.separator == 0 && style_num(self, ALGUI_STYLE_CONSOLE_COPY_BTN, 0.0f) > 0.5f &&
         index == s.hover) {
-        const float content_w = wrap_w > 0.0f ? wrap_w + pad_x * 2.0f : row_rect.w;
+        const float content_w = s.vp.view_w > 1.0f ? s.vp.view_w : row_rect.w;
         const alg_rect cr = console_copy_rect(self, r, row_rect, content_w);
         if (cr.w > 1.0f && cr.h > 1.0f) {
             const alg_color cb = alg_widget_style_color(self, ALGUI_STYLE_CONSOLE_COPY_BG,
@@ -1717,7 +1769,9 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
             // 滚动条限制在日志区内，避免覆盖输入行。布局按基准宽度预留空间，悬停时只改变绘制宽度。
             const alg_color bar_c = alg_widget_style_color(self, ALGUI_STYLE_SCROLLBAR_COLOR,
                                                            alg_color{255, 255, 255, 90}, widx);
-            state->vp.paint_bar(canvas, true, geo.log, bar_c);
+            if (state->vp.needs_v()) {
+                state->vp.paint_bar(canvas, true, geo.log, bar_c);
+            }
 
             // 输入行上方的分隔线。
             if (geo.input.h > 0.0f) {
@@ -1734,11 +1788,45 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
         case ALG_WE_TICK: {
             // 帧回调可能连续执行，输入框按需在布局阶段创建。
             const bool busy = state->vp.tick(info->delta);
+            bool drag_scrolled = false;
+            if (state->sel_drag && state->sel_scroll_dir != 0) {
+                const alg_rect body = alg_widget_get_bounds(self);
+                ConsoleLayout geo{};
+                console_layout(nullptr, self, *state, body, &geo);
+                const float before = state->vp.y;
+                // sel_ptr 是控件局部坐标，geo.log 是窗口坐标：比较前先换算到窗口坐标。
+                const float ptr_wy = state->sel_ptr_y + body.y;
+                // 越靠外滚得越快；16ms 一帧，约 10~22px/帧。
+                float dist = 0.0f;
+                if (state->sel_scroll_dir < 0) {
+                    dist = geo.log.y - ptr_wy;
+                } else {
+                    dist = ptr_wy - (geo.log.y + geo.log.h);
+                }
+                const float speed = std::clamp(10.0f + dist * 0.35f, 10.0f, 26.0f);
+                state->vp.y += static_cast<float>(state->sel_scroll_dir) * speed;
+                state->vp.clamp();
+                if (state->vp.y != before) {
+                    int32_t hit_row = -1;
+                    int32_t hit_off = 0;
+                    if (console_hit_char(self, *state, geo, state->sel_ptr_x + body.x,
+                                         state->sel_ptr_y + body.y, &hit_row, &hit_off)) {
+                        if (hit_row != state->sel_focus || hit_off != state->sel_focus_off) {
+                            state->sel_focus = hit_row;
+                            state->sel_focus_off = hit_off;
+                        }
+                        state->sel_dragged = true;
+                    }
+                    drag_scrolled = true;
+                    alg_widget_invalidate(self);
+                }
+                alg_widget_request_frame(self, 16.0f);
+            }
             if (state->vp.arrow_dir != 0) {
                 alg_widget_invalidate(self);
                 console_sync_stick(self, *state);
             }
-            if (!busy) return 0;
+            if (!busy && !drag_scrolled && state->sel_scroll_dir == 0) return 0;
             alg_widget_invalidate(self);
             return 1;
         }
@@ -1758,6 +1846,15 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                 return 1;
             }
             if (state->sel_drag) {
+                state->sel_ptr_x = info->x;
+                state->sel_ptr_y = info->y;
+                // geo.log 是窗口坐标，info->y 是控件局部坐标；统一到窗口坐标再判断方向。
+                const float py = info->y + body.y;
+                const float top = geo.log.y;
+                const float bottom = geo.log.y + geo.log.h;
+                if (py < top) state->sel_scroll_dir = -1;
+                else if (py > bottom) state->sel_scroll_dir = 1;
+                else state->sel_scroll_dir = 0;
                 int32_t hit_row = -1;
                 int32_t hit_off = 0;
                 if (console_hit_char(self, *state, geo, info->x + body.x, info->y + body.y, &hit_row,
@@ -1768,6 +1865,10 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                         state->sel_dragged = true;
                         alg_widget_invalidate(self);
                     }
+                }
+                if (state->sel_scroll_dir != 0) {
+                    state->sel_dragged = true;
+                    alg_widget_request_frame(self, 16.0f);
                 }
                 return 1;
             }
@@ -1857,6 +1958,9 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
         case ALG_WE_POINTER_DOWN: {
             state->sel_drag = false;
             state->sel_dragged = false;
+            state->sel_scroll_dir = 0;
+            state->sel_ptr_x = info->x;
+            state->sel_ptr_y = info->y;
             state->sel_shift = info->shift != 0;
             state->press_link = false;
             state->press_link_target.clear();
@@ -1922,10 +2026,8 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
                                           state->vp.y;
                         const alg_rect hrow{geo.log.x, top < geo.log.y ? geo.log.y : top,
                                             geo.log.w, hr.height};
-                        // 内容宽与绘制同一个算法（geo.wrap_w + 2×pad_x）
-                        const float pad_x_hit = style_num(self, ALGUI_STYLE_CONSOLE_PAD_X, 6.0f);
-                        const float content_w = geo.wrap_w > 0.0f ? geo.wrap_w + pad_x_hit * 2.0f
-                                                                  : hrow.w;
+                        // 内容宽与绘制同一个算法（视口内容宽）
+                        const float content_w = state->vp.view_w > 1.0f ? state->vp.view_w : hrow.w;
                         const alg_rect cr = console_copy_rect(self, hr, hrow, content_w);
                         if (lx >= cr.x && lx <= cr.x + cr.w && ly >= cr.y && ly <= cr.y + cr.h) {
                             // 复制这一条（与"全选复制"同一份导出格式：临时借用选中区间）
@@ -2013,6 +2115,7 @@ int32_t ALG_CALL console_proc(alg_widget self, int32_t event,
             }
             if (state->sel_drag) {
                 state->sel_drag = false;
+                state->sel_scroll_dir = 0;
                 // 单击（没有拖动、没有按 Shift）= 整行选中
                 if (!state->sel_dragged && !state->sel_shift && state->sel_anchor >= 0 &&
                     state->sel_anchor == state->sel_focus) {
@@ -2250,8 +2353,7 @@ int32_t ALG_CALL algui_console_copy_rect(alg_widget widget, int32_t index, alg_r
     console_layout(nullptr, widget, *s, body, &geo);
     const float top = geo.log.y + console_row_top(*s, index) - s->vp.y;
     const alg_rect row{geo.log.x, top < geo.log.y ? geo.log.y : top, geo.log.w, r.height};
-    const float pad_x = style_num(widget, ALGUI_STYLE_CONSOLE_PAD_X, 6.0f);
-    const float content_w = geo.wrap_w > 0.0f ? geo.wrap_w + pad_x * 2.0f : row.w;
+    const float content_w = s->vp.view_w > 1.0f ? s->vp.view_w : row.w;
     *out_rect = console_copy_rect(widget, r, row, content_w);
     return 1;
 }

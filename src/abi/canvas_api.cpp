@@ -428,6 +428,42 @@ alg_size ALG_CALL alg_canvas_measure_text(alg_canvas* canvas, alg_widget owner,
     return alg_size{size.w, size.h};
 }
 
+int32_t ALG_CALL alg_canvas_measure_text_lines(alg_canvas* canvas, alg_widget owner,
+                                              const char* text_utf8, float max_width,
+                                              int32_t* out_lines, float* out_widest) {
+    if (out_lines != nullptr) *out_lines = 0;
+    if (out_widest != nullptr) *out_widest = 0.0f;
+    alg::Canvas* c = as_canvas(canvas);
+    alg::Widget* w = as_widget(owner);
+    if (c == nullptr || w == nullptr || text_utf8 == nullptr) return 0;
+    w->sync_typography();
+    const alg::TextStore text(text_utf8);
+    const alg::TextRun run{&text, &w->style()};
+    const alg::TextLineMetrics m = c->measure_text_lines(run, max_width);
+    if (out_lines != nullptr) *out_lines = m.lines;
+    if (out_widest != nullptr) *out_widest = m.widest;
+    return m.lines > 0 ? 1 : 0;
+}
+
+int32_t ALG_CALL alg_canvas_text_line_starts(alg_canvas* canvas, alg_widget owner,
+                                            const char* text_utf8, float max_width,
+                                            int32_t* out_offsets, int32_t cap) {
+    alg::Canvas* c = as_canvas(canvas);
+    alg::Widget* w = as_widget(owner);
+    if (c == nullptr || w == nullptr || text_utf8 == nullptr) return 0;
+    w->sync_typography();
+    const alg::TextStore text(text_utf8);
+    const alg::TextRun run{&text, &w->style()};
+    const std::vector<int32_t> starts = c->text_line_starts(run, max_width);
+    if (starts.empty()) return 0;
+    const int32_t n = static_cast<int32_t>(starts.size());
+    if (out_offsets != nullptr && cap > 0) {
+        const int32_t m = n < cap ? n : cap;
+        for (int32_t i = 0; i < m; ++i) out_offsets[i] = starts[static_cast<size_t>(i)];
+    }
+    return n;
+}
+
 void ALG_CALL alg_canvas_draw_image(alg_canvas* canvas, alg_image image, const alg_rect* dst,
                                    uint8_t opacity) {
     alg::Canvas* c = as_canvas(canvas);

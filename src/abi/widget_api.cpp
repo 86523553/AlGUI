@@ -91,7 +91,10 @@ void ALG_CALL alg_widget_destroy(alg_widget widget) {
 
 void ALG_CALL alg_widget_set_text(alg_widget widget, const char* text_utf8) {
     try {
-        if (alg::Widget* w = as_widget(widget)) w->set_text(text_utf8 != nullptr ? text_utf8 : "");
+        if (alg::Widget* w = as_widget(widget)) {
+            w->set_text(text_utf8 != nullptr ? text_utf8 : "");
+            w->invalidate();
+        }
     } catch (...) {
         set_global_error("alg_widget_set_text 异常");
     }
