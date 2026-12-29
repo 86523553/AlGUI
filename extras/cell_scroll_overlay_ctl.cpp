@@ -261,8 +261,9 @@ void cell_tip_show_impl(alg_widget tip, alg_widget owner, const alg_rect* anchor
     float lx = std::max(limit_left, ax);
     float max_w = limit_right - lx;
     if (max_w < 160.0f) {
-        max_w = limit_right - limit_left;
-        lx = limit_left;
+        // 靠右列空间不足时向左展开，但仍以当前单元格 x 为锚点，不跳回列表最左侧。
+        lx = std::max(limit_left, std::min(ax, limit_right - 160.0f));
+        max_w = limit_right - lx;
     }
     max_w = std::max(80.0f, max_w);
 
@@ -282,6 +283,7 @@ void cell_tip_show_impl(alg_widget tip, alg_widget owner, const alg_rect* anchor
     }
     float w = lines > 1 ? max_w : std::min(max_w, std::max(160.0f, widest + pad_x * 2.0f + 4.0f));
     w = std::min(max_w, std::max(80.0f, w));
+    lx = std::max(limit_left, std::min(ax, limit_right - w));
 
     float content_h = 0.0f;
     if (win != 0) {
