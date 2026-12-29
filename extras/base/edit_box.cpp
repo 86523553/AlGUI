@@ -46,6 +46,22 @@ struct EditClusters {
 
     void build(std::string_view text) {
         offsets.clear();
+        // 纯 ASCII 是导入大文本的常见情况：每个字节就是一个簇，直接填表避免
+        // push_back 反复扩容/搬移（64MB 文本可省一次 256MB 级 realloc）。
+        bool ascii = true;
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (static_cast<unsigned char>(text[i]) >= 0x80u) {
+                ascii = false;
+                break;
+            }
+        }
+        if (ascii) {
+            offsets.resize(text.size() + 1);
+            for (size_t i = 0; i <= text.size(); ++i) {
+                offsets[i] = static_cast<uint32_t>(i);
+            }
+            return;
+        }
         offsets.reserve(text.size() / 2 + 1);
         for (size_t i = 0; i < text.size(); i = cluster_next(text, i)) {
             offsets.push_back(static_cast<uint32_t>(i));
@@ -111,6 +127,12 @@ struct EditBoxState {
     float              layout_cache_w = -1.0f;
     EditFontKey        layout_cache_font{};
     int32_t            layout_cache_flags = -1;
+    // 大文本缓存键：文本 revision 由 AlGUI 文本对象维护，改文本才递增。
+    // 宽度变化时只需重算折行，不必重建簇表/簇宽表/复制整段显示串。
+    uint64_t           layout_cache_text_rev = 0;
+    bool               layout_cache_text_rev_valid = false;
+    uint64_t           clusters_text_rev = 0;
+    bool               clusters_text_rev_valid = false;
     std::vector<float> layout_cache_widths;
     bool single_line_sorted = false;
     float   scroll_y = 0.0f;       ///< 垂直滚动以行为单位
@@ -323,6 +345,17 @@ alg_rect edit_inner_rect(alg_widget widget) {
     return inner;
 }
 
+// 多行文本框右侧给滚动条留出固定沟槽，文字换行/绘制都不进入条的区域。
+constexpr float kEditVScrollGutter = 16.0f;
+
+alg_rect edit_text_inner_rect(alg_widget widget) {
+    alg_rect inner = edit_inner_rect(widget);
+    const bool multiline =
+        alg_widget_style_number(widget, ALGUI_STYLE_MULTILINE, 0.0f, ALG_STYLE_ANY_STATE) != 0.0f;
+    if (multiline) inner.w = std::max(1.0f, inner.w - kEditVScrollGutter);
+    return inner;
+}
+
 // 密码模式下每个字符簇显示一个掩码符号。
 // 测量和命中使用显示串，编辑使用原文，两者共享字符簇下标。
 std::string edit_display_text(alg_widget widget, std::string_view text);
@@ -361,21 +394,53 @@ EditUnchangedRows edit_unchanged_rows(const EditBoxState& state, std::string_vie
 
 std::vector<float> edit_cluster_widths(alg_widget widget, const EditBoxState& state,
                                        std::string_view display, EditUnchangedRows keep) {
+    const size_t total = state.display_clusters().offsets.size();
     std::vector<float> widths;
-    widths.reserve(state.display_clusters().offsets.size());
+    widths.reserve(total);
     const auto& old = state.layout_cache_widths;
-    widths.insert(widths.end(), old.begin(), old.begin() + keep.head);
+    const size_t head_take = std::min(keep.head, old.size());
+    widths.insert(widths.end(), old.begin(), old.begin() + head_take);
     const float pad = edit_inner_rect(widget).x;
     const auto changed = display.substr(keep.first, keep.last - keep.first);
+    // The editor keeps at most kEditLineCap visual rows, so shaping megabytes of
+    // invisible tail is wasted work. Shape a bounded prefix, then pad the remaining
+    // cluster widths with the last value (cheap resize, no per-char shaping).
+    constexpr size_t kShapeByteBudget = 2u * 1024u * 1024u;
+    constexpr size_t kShapeLineBytes = 1024u * 1024u;
     size_t start = 0;
-    for (;;) {
-        const size_t end = changed.find('\n', start);
-        const auto line = edit_shape_line(widget, changed.substr(start, end - start));
+    size_t shaped_bytes = 0;
+    int32_t lines_done = 0;
+    while (lines_done < kEditLineCap) {
+        if (shaped_bytes >= kShapeByteBudget && lines_done > 0) break;
+        const size_t nl = changed.find('\n', start);
+        const size_t line_len = (nl == std::string_view::npos ? changed.size() : nl) - start;
+        size_t take = line_len;
+        if (take > kShapeLineBytes) take = kShapeLineBytes;
+        if (shaped_bytes < kShapeByteBudget && take > kShapeByteBudget - shaped_bytes) {
+            take = kShapeByteBudget - shaped_bytes;
+        }
+        if (take < line_len) {
+            while (take > 0 &&
+                   (static_cast<unsigned char>(changed[start + take]) & 0xC0u) == 0x80u) {
+                --take;
+            }
+        }
+        const auto line = edit_shape_line(widget, changed.substr(start, take));
         for (float x : line) widths.push_back(pad + x);
-        if (end == std::string_view::npos) break;
-        start = end + 1;
+        shaped_bytes += take;
+        ++lines_done;
+        if (take < line_len || nl == std::string_view::npos) break;
+        start = nl + 1;
     }
-    widths.insert(widths.end(), old.end() - keep.tail, old.end());
+    const size_t tail_take = std::min(keep.tail, old.size());
+    if (widths.size() + tail_take < total) {
+        const float dummy = widths.empty() ? pad : widths.back();
+        widths.resize(total - tail_take, dummy);
+    }
+    if (tail_take > 0) {
+        widths.insert(widths.end(), old.end() - tail_take, old.end());
+    }
+    if (widths.size() > total) widths.resize(total);
     return widths;
 }
 
@@ -479,7 +544,7 @@ void edit_ensure_caret_visible(alg_widget widget, EditBoxState* state, std::stri
         state->scroll_x = 0.0f;
         return;
     }
-    const alg_rect inner = edit_inner_rect(widget);
+    const alg_rect inner = edit_text_inner_rect(widget);
     const size_t caret = clamp_caret(text, static_cast<size_t>(state->caret_bytes));
     const int32_t caret_cluster = state->text_clusters.before(caret);
     const float caret_x = widths[static_cast<size_t>(caret_cluster)] - state->scroll_x;
@@ -616,7 +681,7 @@ int32_t style_flag(alg_widget widget, const char* name);
 // 根据原文和可用宽度重建视觉行表。
 void edit_rebuild_lines(alg_widget widget, EditBoxState* state, std::string_view text,
                         const std::vector<float>& widths) {
-    const alg_rect inner = edit_inner_rect(widget);
+    const alg_rect inner = edit_text_inner_rect(widget);
     const bool multiline = style_flag(widget, ALGUI_STYLE_MULTILINE) != 0;
     // 仅在启用折行的多行模式下执行软折行。
     const bool wrap = multiline && style_flag(widget, ALGUI_STYLE_WORD_WRAP) != 0;
@@ -677,6 +742,10 @@ std::vector<float> edit_layout_uncached(alg_widget widget, EditBoxState* state, 
     if (!state->lines_wrap) return widths;
 
     // 视觉行可能在字形段内部换行。按实际切片重新排版，使字距和连字边界与绘制一致。
+    // 大文本最多会产生 kEditLineCap(4096) 个软折行，逐行 DirectWrite 整形要数秒；
+    // 超过阈值直接沿用硬行宽度表（绘制仍按实际切片出字形），避免打开时卡顿。
+    constexpr size_t kSkipRowReshapeBytes = 256u * 1024u;
+    if (text.size() > kSkipRowReshapeBytes) return widths;
     for (int32_t i = 0; i < state->line_count; ++i) {
         const EditLine& row = state->lines[i];
         // 未被软折行切开的整条硬行：簇宽表本来就是按整行整形的，无需二次整形
@@ -715,30 +784,64 @@ const std::vector<float>& edit_layout(alg_widget widget, EditBoxState* state, st
     // 相同的掩码可能对应不同的 UTF-8 边界。只比较偏移，不在布局里留存明文。
     // 掩码折行还取决于原文的空格、制表符，不能只按圆点串命中。
     const bool password = (flags & 4) != 0;
+    const uint64_t text_rev = alg_widget_text_revision(widget);
+    const bool large_text = text.size() > 256u * 1024u;
+    const float layout_w = edit_text_inner_rect(widget).w;
     EditClusters raw;
     if (password) raw.build(text);
     const bool reusable = !password ||
                           ((flags & 3) != 3 && raw.offsets == state->text_clusters.offsets);
     const bool compatible = reusable && state->layout_cache_flags == flags &&
-                            state->layout_cache_w == inner.w && state->layout_cache_font == font_key;
-    if (compatible && state->layout_cache_display == display) {
+                            state->layout_cache_w == layout_w && state->layout_cache_font == font_key;
+
+    // 大文本拖动窗口改宽度：只重算折行表，簇表/簇宽表/显示串缓存全部复用。
+    const bool large_shape_ok = large_text && reusable &&
+                                state->layout_cache_flags == flags &&
+                                state->layout_cache_font == font_key &&
+                                state->layout_cache_text_rev_valid &&
+                                state->layout_cache_text_rev == text_rev &&
+                                !state->layout_cache_widths.empty();
+    if (large_shape_ok) {
+        if (state->layout_cache_w != layout_w) {
+            edit_rebuild_lines(widget, state, text, state->layout_cache_widths);
+            state->layout_cache_w = layout_w;
+        }
         return state->layout_cache_widths;
     }
-    const auto keep = compatible && (flags & 7) == 1
+
+    const bool cache_hit = compatible &&
+        (large_text ? (state->layout_cache_text_rev_valid &&
+                       state->layout_cache_text_rev == text_rev)
+                    : (state->layout_cache_display == display));
+    if (cache_hit) {
+        return state->layout_cache_widths;
+    }
+    const auto keep = (!large_text && compatible && (flags & 7) == 1)
                     ? edit_unchanged_rows(*state, display) : EditUnchangedRows{};
     // Publish the key only after the entire layout has been replaced.
     state->layout_cache_flags = -1;
     if (password) {
         state->text_clusters = std::move(raw);
         state->mask_clusters.build(display);
-    } else {
+        state->clusters_text_rev_valid = false;
+    } else if (!state->clusters_text_rev_valid || state->clusters_text_rev != text_rev) {
         state->text_clusters.build(text);
+        state->mask_clusters.offsets.clear();
+        state->clusters_text_rev = text_rev;
+        state->clusters_text_rev_valid = true;
+    } else {
         state->mask_clusters.offsets.clear();
     }
     state->layout_cache_widths = edit_layout_uncached(widget, state, text, display, keep);
-    state->layout_cache_display.assign(display.data(), display.size());
-    state->layout_cache_w = inner.w;
+    if (large_text) {
+        std::string().swap(state->layout_cache_display);
+    } else {
+        state->layout_cache_display.assign(display.data(), display.size());
+    }
+    state->layout_cache_w = layout_w;
     state->layout_cache_font = std::move(font_key);
+    state->layout_cache_text_rev = text_rev;
+    state->layout_cache_text_rev_valid = true;
     state->single_line_sorted = !(flags & 1) &&
         std::is_sorted(state->layout_cache_widths.begin(), state->layout_cache_widths.end());
     state->layout_cache_flags = flags;
@@ -1648,6 +1751,8 @@ struct EditPaint {
     const float inner_y = body.y + inner.y;
     const float inner_w = inner.w;
     const float inner_h = inner.h;
+    const float text_w = style_flag(widget, ALGUI_STYLE_MULTILINE) != 0
+        ? std::max(1.0f, inner_w - kEditVScrollGutter) : inner_w;
 
     const std::string text = widget_text(widget);
     const bool password = style_flag(widget, ALGUI_STYLE_PASSWORD) != 0;
@@ -1854,7 +1959,7 @@ void EditPaint::text_rows() const {
             const int32_t total = static_cast<int32_t>(ph.size());
             int32_t hard_start = 0;
             float row_y = inner_y;
-            const alg_rect clip_r{body.x + inner.x, inner_y, inner_w, inner_h};
+            const alg_rect clip_r{body.x + inner.x, inner_y, text_w, inner_h};
             alg_canvas_push_clip_rect(canvas, &clip_r);
             for (;;) {
                 int32_t hard_end = hard_start;
@@ -1863,13 +1968,13 @@ void EditPaint::text_rows() const {
                 int32_t row_start = hard_start;
                 for (;;) {
                     const int32_t row_end = wrap
-                        ? edit_wrap_row(ph, ph_clusters, ph_widths, row_start, inner_w, hard_end)
+                        ? edit_wrap_row(ph, ph_clusters, ph_widths, row_start, text_w, hard_end)
                         : hard_end;
                     if (row_y >= inner_y + inner_h) break;
                     if (row_end > row_start) {
                         const std::string line(ph.substr(static_cast<size_t>(row_start),
                                                          static_cast<size_t>(row_end - row_start)));
-                        const alg_rect lr{body.x + inner.x, row_y, inner_w, line_h};
+                        const alg_rect lr{body.x + inner.x, row_y, text_w, line_h};
                         alg_canvas_draw_text(canvas, widget, line.c_str(), &lr, color,
                                              ALG_ALIGN_LEFT, ALG_VALIGN_TOP);
                     }
@@ -1981,8 +2086,11 @@ void EditPaint::scrollbar() const {
         if (state->vp.needs_v()) {
             // 将控件内的滚动条坐标转换为窗口坐标。
             const alg_rect bar_body{body.x + inner.x, body.y + inner.y, inner_w, inner_h};
-            const alg_color bar = alg_widget_style_color(widget, ALGUI_STYLE_SCROLLBAR_COLOR,
-                                                         kEditScrollBar, ALG_STYLE_ANY_STATE);
+            alg_color bar = alg_widget_style_color(widget, ALGUI_STYLE_SCROLLBAR_COLOR,
+                                                   kEditScrollBar, ALG_STYLE_ANY_STATE);
+            if (state->vp.hot) {
+                bar = blend_color(bar, alg_color{255, 255, 255, 255}, 0.20f);
+            }
             state->vp.paint_bar(canvas, true, bar_body, bar);
         }
     }
@@ -2080,9 +2188,15 @@ void EditPaint::draw() {
                                  std::max(1.0f, inner_w + 2.0f), std::max(1.0f, body.h - 2.0f)};
         alg_canvas_push_clip_rect(canvas, &text_clip);
     }
+    if (multiline) {
+        // 文字、选区、光标都裁在滚动条沟槽左侧，避免压到滑块条。
+        const alg_rect text_clip{body.x + inner.x, inner_y, text_w, inner_h};
+        alg_canvas_push_clip_rect(canvas, &text_clip);
+    }
     selection();
     text_rows();
     draw_caret(composition());
+    if (multiline) alg_canvas_pop_clip(canvas);
     scrollbar();
     if (search_mode) {
         alg_canvas_pop_clip(canvas);
@@ -2226,12 +2340,24 @@ int32_t ALG_CALL edit_box_proc(alg_widget self, int32_t event,
             if (info != nullptr && edit_hit_clear_button(self, info->x, info->y)) {
                 return ALG_CURSOR_HAND;
             }
+            if (info != nullptr && style_flag(self, ALGUI_STYLE_MULTILINE) != 0) {
+                const alg_rect inner = edit_inner_rect(self);
+                edit_bar_sync(self, state, inner);
+                if (state->vp.needs_v() &&
+                    state->vp.hit_bar(true, inner, info->x, info->y) != algui::extras::kVpHitNone) {
+                    return ALG_CURSOR_HAND;
+                }
+            }
             return 0;
 
         case ALG_WE_POINTER_LEAVE:
             if (state->clear_hovered != 0 || state->clear_pressed != 0) {
                 state->clear_hovered = 0;
                 state->clear_pressed = 0;
+                alg_widget_invalidate(self);
+            }
+            if (state->vp.set_hot(false)) {
+                alg_widget_request_frame(self, 8.0f);
                 alg_widget_invalidate(self);
             }
             return 0;
@@ -2359,7 +2485,18 @@ int32_t ALG_CALL edit_box_proc(alg_widget self, int32_t event,
         }
 
         case ALG_WE_POINTER_MOVE: {
-            if (state->vp.bar(true) || state->vp.bar(false)) alg_widget_invalidate(self);
+            if (info != nullptr && style_flag(self, ALGUI_STYLE_MULTILINE) != 0) {
+                const alg_rect bar_inner = edit_inner_rect(self);
+                edit_bar_sync(self, state, bar_inner);
+                const bool on_bar = state->vp.needs_v() &&
+                    state->vp.hit_bar(true, bar_inner, info->x, info->y) != algui::extras::kVpHitNone;
+                if (state->vp.set_hot(on_bar)) {
+                    alg_widget_request_frame(self, 8.0f);
+                    alg_widget_invalidate(self);
+                }
+            } else if (state->vp.hot) {
+                state->vp.set_hot(false);
+            }
             // 拖动期间即使指针离开控件也继续更新选区。
             if (state->vp.dragging != 0) {
                 const alg_rect inner = edit_inner_rect(self);
