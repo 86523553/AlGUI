@@ -20,6 +20,8 @@ extern "C" {
 #define ALGUI_CODE_PARAMETER_COLOR "code-parameter-color"
 #define ALGUI_CODE_INACTIVE_COLOR "code-inactive-color"
 #define ALGUI_CODE_MACRO_COLOR "code-macro-color"
+/* 参数展开样式：0 = 经典简单展开（原版缩进树行，默认），1 = 智能参数表格展开 */
+#define ALGUI_CODE_PARAM_EXPAND_STYLE "code-param-expand-style"
 /* ALG_STYLE_BACKGROUND_IMAGE 固定在代码视口。图片不透明度 0～100，模式 0 铺满裁切、
  * 1 完整显示、2 拉伸、3 原尺寸居中。调用方持有图片句柄。 */
 #define ALGUI_CODE_IMAGE_OPACITY "code-image-opacity"
@@ -278,6 +280,20 @@ ALG_API int32_t ALG_CALL algui_code_editor_param_path_toggle_rect(alg_widget edi
     const int32_t* path, int32_t depth, alg_rect* out_rect);
 ALG_API int32_t ALG_CALL algui_code_editor_focus_param_path_cell(alg_widget editor, int32_t row,
     const int32_t* path, int32_t depth, int32_t start_edit);
+
+/* 当前光标/焦点所在的展开参数条目信息（供宿主在底部提示面板或参数签名浮层高亮当前形参）。 */
+typedef struct algui_code_active_param_info {
+    uint32_t              struct_size;       /* = sizeof(algui_code_active_param_info) */
+    int32_t               row;               /* 所属语句行号（未处于展开参数中为 -1） */
+    int32_t               param_index;       /* 当前所在形参 0-based 下标 */
+    int32_t               editing;           /* 1 = 正在内联编辑该参数 */
+    int32_t               is_key;            /* 1 = 正在编辑 JSON 键名 */
+    char                  callee_utf8[128];  /* 直接所属调用名（含嵌套调用） */
+    algui_code_param_meta meta;              /* 当前参数元数据（名称/类型/修饰/备注/可空） */
+} algui_code_active_param_info;
+
+ALG_API int32_t ALG_CALL algui_code_editor_active_param_info(alg_widget editor,
+    algui_code_active_param_info* out_info);
 ALG_API int32_t ALG_CALL algui_code_editor_visible_row_count(alg_widget editor);
 
 /* 代码页行级选区与剪贴板接口（支持单区间 / Ctrl 多区间选行、整页全选与完整流程块复制剪切粘贴删除）。 */

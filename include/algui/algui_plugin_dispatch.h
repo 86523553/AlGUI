@@ -1316,6 +1316,7 @@
 #define algui_prop_grid_editing_row (alg_plugin_host_api_()->pfn_algui_prop_grid_editing_row)
 #define algui_prop_grid_edit_box (alg_plugin_host_api_()->pfn_algui_prop_grid_edit_box)
 #define algui_prop_grid_on_context_menu (alg_plugin_host_api_()->pfn_algui_prop_grid_on_context_menu)
+#define algui_code_editor_active_param_info (alg_plugin_host_api_()->pfn_algui_code_editor_active_param_info)
 #define algui_code_editor_select_row (alg_plugin_host_api_()->pfn_algui_code_editor_select_row)
 #define alg_canvas_measure_text_lines (alg_plugin_host_api_()->pfn_alg_canvas_measure_text_lines)
 #define alg_canvas_text_line_starts (alg_plugin_host_api_()->pfn_alg_canvas_text_line_starts)
