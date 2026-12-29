@@ -1355,6 +1355,7 @@ typedef struct alg_host_api {
     int32_t (ALG_CALL *pfn_algui_prop_grid_editing_row)(alg_widget grid);
     alg_widget (ALG_CALL *pfn_algui_prop_grid_edit_box)(alg_widget grid);
     void (ALG_CALL *pfn_algui_prop_grid_on_context_menu)(alg_widget grid, algui_prop_grid_context_menu_fn fn, void* user);
+    int32_t (ALG_CALL *pfn_algui_code_editor_select_row)(alg_widget editor, int32_t row);
 } alg_host_api;
 
 /* Passed by an AlGUI host when initializing external widget plugins. */

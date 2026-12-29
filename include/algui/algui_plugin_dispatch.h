@@ -1316,5 +1316,6 @@
 #define algui_prop_grid_editing_row (alg_plugin_host_api_()->pfn_algui_prop_grid_editing_row)
 #define algui_prop_grid_edit_box (alg_plugin_host_api_()->pfn_algui_prop_grid_edit_box)
 #define algui_prop_grid_on_context_menu (alg_plugin_host_api_()->pfn_algui_prop_grid_on_context_menu)
+#define algui_code_editor_select_row (alg_plugin_host_api_()->pfn_algui_code_editor_select_row)
 
 #endif /* ALGUI_ALGUI_PLUGIN_DISPATCH_H */
