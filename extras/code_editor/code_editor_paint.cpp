@@ -846,7 +846,7 @@ void paint_fold_gutter(CodeEditor& editor, alg_canvas* canvas,
             const float top_ext = stmt ? editor.statement_lead : 0.0f;
             float extra_h = 0.0f;
             if (const auto pt = editor.param_tables.find(row); pt != editor.param_tables.end()) {
-                extra_h = pt->second.total_h + 10.0f;
+                extra_h = pt->second.total_h + (pt->second.simple_mode ? 0.0f : 10.0f);
             }
             const alg_rect tick{guide_x, bounds.y - top_ext, 1.0f, bounds.h + top_ext + extra_h};
             alg_canvas_fill_rect(canvas, &tick, guide);
@@ -910,9 +910,15 @@ void paint_code_backdrop(alg_canvas* canvas, alg_widget self, const alg_rect& vi
 void paint_code_editor(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
                        const alg_rect& body, bool vertical, bool horizontal,
                        const alg_rect& vbar, const alg_rect& hbar) {
-    sync_input(self, editor, body);
     if (!canvas) return;
     const ResolvedEditorTheme theme = resolve_editor_theme(self, editor);
+    if (!editor.param_tables.empty() &&
+        (editor.last_param_expand_simple != theme.param_expand_simple ||
+         editor.last_show_argument_names != theme.show_argument_names)) {
+        editor.layout_dirty = true;
+        rebuild(self, editor);
+    }
+    sync_input(self, editor, body);
     auto& vp = editor.viewport;
 
     alg_canvas_push_clip_rect(canvas, &body);

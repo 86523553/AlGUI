@@ -667,6 +667,13 @@ void rebuild(alg_widget self, CodeEditor& editor) {
         editor.decl_scope_dirty = true;
         editor.layout_dirty = true;
     }
+    const bool cur_simple_param = (style_num(self, ALGUI_CODE_PARAM_EXPAND_STYLE, 0.0f) < 0.5f);
+    const bool cur_show_arg_names = style_on(self, "code-show-argument-names", false);
+    if (!editor.param_tables.empty() &&
+        (cur_simple_param != editor.last_param_expand_simple ||
+         cur_show_arg_names != editor.last_show_argument_names)) {
+        editor.layout_dirty = true;
+    }
     if (!editor.layout_dirty) return;
     editor.layout_dirty = false;
     if (editor.metrics.statement_widths.size() > editor.rows.size() * 2 + 4096) editor.metrics.statement_widths.clear();
@@ -889,16 +896,23 @@ void rebuild(alg_widget self, CodeEditor& editor) {
                     const bool expandable = !editor.rows[i].empty() && editor.rows[i][0].editable &&
                         can_expand_call_expr(self, editor, row_i, editor.rows[i][0].text, false);
                     editor.row_can_expand[i] = expandable ? 1u : 0u;
-                    constexpr float kParamTopGap = 4.0f;
-                    constexpr float kParamBottomGap = 6.0f;
-                    const float top_y = editor.content_bottom + kParamTopGap;
-                    const float left_x = static_cast<float>(editor.indents[i]) * kIndent + 18.0f;
+                    const bool simple_expand =
+                        (alg_widget_style_number(self, ALGUI_CODE_PARAM_EXPAND_STYLE, 0.0f, ALG_STYLE_ANY_STATE) < 0.5f);
+                    editor.last_param_expand_simple = simple_expand;
+                    editor.last_show_argument_names =
+                        (alg_widget_style_number(self, "code-show-argument-names", 0.0f, ALG_STYLE_ANY_STATE) != 0.0f);
+                    const float param_top_gap = simple_expand ? 0.0f : 4.0f;
+                    const float param_bottom_gap = simple_expand ? 0.0f : 6.0f;
+                    const float top_y = editor.content_bottom + param_top_gap;
+                    const float left_x = simple_expand
+                        ? (static_cast<float>(editor.indents[i] + 1) * kIndent)
+                        : (static_cast<float>(editor.indents[i]) * kIndent + 18.0f);
                     ExpandedParamTable tbl;
                     if (expandable && resolve_param_table(self, editor, row_i, tbl, left_x, top_y)) {
                         std::set<ParamPath> valid_paths;
                         collect_valid_expanded_paths(tbl, valid_paths);
                         editor.expanded_param_paths[row_i] = std::move(valid_paths);
-                        editor.content_bottom += kParamTopGap + tbl.total_h + kParamBottomGap;
+                        editor.content_bottom += param_top_gap + tbl.total_h + param_bottom_gap;
                         editor.source_width = std::max(editor.source_width, tbl.subtree_right_x + 16.0f);
                         editor.param_tables.emplace(row_i, std::move(tbl));
                     } else {

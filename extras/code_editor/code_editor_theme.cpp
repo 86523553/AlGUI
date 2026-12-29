@@ -119,6 +119,8 @@ ResolvedEditorTheme resolve_editor_theme(alg_widget self, const CodeEditor& edit
     t.dotted_branch_lines = flag("code-dotted-branch-lines", true);
     t.show_argument_lines = flag("code-show-argument-lines", true);
     t.show_argument_names = flag("code-show-argument-names", false);
+    t.param_expand_simple =
+        (alg_widget_style_number(self, ALGUI_CODE_PARAM_EXPAND_STYLE, 0.0f, ALG_STYLE_ANY_STATE) < 0.5f);
     return t;
 }
 

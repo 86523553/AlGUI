@@ -74,11 +74,14 @@ struct ExpandedParamTable {
     int base_meta_count = 0;
     bool variadic = false;
     bool is_infix = false;
+    bool simple_mode = true;
+    bool show_arg_names = false;
     std::vector<ParamMetaEntry> meta;
     std::vector<std::string> values;
     std::vector<uint8_t> can_expand;
     std::vector<std::unique_ptr<ExpandedParamTable>> children;
     std::vector<float> param_row_offsets;
+    std::vector<float> param_value_offsets;
     std::array<float, 4> col_widths{108.0f, 118.0f, 200.0f, 200.0f};
     float top_y = 0.0f;
     float header_h = 20.0f;
@@ -225,6 +228,8 @@ struct CodeEditor : SourceDocument {
     ParamPath hover_param_toggle_path;
     std::unordered_map<int, std::set<ParamPath>> expanded_param_paths;
     std::unordered_map<int, ExpandedParamTable> param_tables;
+    bool last_param_expand_simple = true;
+    bool last_show_argument_names = false;
     // 语句行调用展开能力缓存：0 = 不可展开，1 = 可展开，2 = 未知（仅在需要显示 [+]/[-] 时按需询问 param_provider）
     mutable std::vector<uint8_t> row_can_expand;
     alg_widget self_widget = 0;
@@ -382,6 +387,7 @@ struct ResolvedEditorTheme {
     bool dotted_branch_lines = true;
     bool show_argument_lines = true;
     bool show_argument_names = false;
+    bool param_expand_simple = true;
 };
 
 // --- Small inline accessors ---

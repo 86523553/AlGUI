@@ -2913,7 +2913,56 @@ int32_t ALG_CALL algui_code_editor_focus_param_path_cell(alg_widget widget, int3
     editor->active_param_row = row;
     editor->active_param_path = p;
     alg_widget_set_focus(widget);
+    if (editor->caret_change && node && leaf_idx >= 0 &&
+        static_cast<size_t>(leaf_idx) < node->values.size()) {
+        editor->caret_change(widget, row, 0, 0,
+                             node->values[static_cast<size_t>(leaf_idx)].c_str(),
+                             editor->caret_change_user);
+    }
     alg_widget_invalidate(widget);
+    return 1;
+}
+
+int32_t ALG_CALL algui_code_editor_active_param_info(alg_widget widget,
+                                                     algui_code_active_param_info* out_info) {
+    if (!out_info) return 0;
+    const uint32_t req_size = out_info->struct_size;
+    if (req_size != 0 && req_size < sizeof(algui_code_active_param_info)) return 0;
+    std::memset(out_info, 0, sizeof(*out_info));
+    out_info->struct_size = sizeof(*out_info);
+    out_info->row = -1;
+    out_info->param_index = -1;
+    out_info->meta.struct_size = sizeof(out_info->meta);
+
+    auto* editor = code_of(widget);
+    if (!editor || !editor->source_mode || editor->active_param_row < 0 ||
+        editor->active_param_path.empty()) {
+        return 0;
+    }
+    const int prow = editor->active_param_row;
+    if (prow >= static_cast<int>(editor->rows.size())) return 0;
+    if (editor->layout_dirty) rebuild(widget, *editor);
+    const auto it = editor->param_tables.find(prow);
+    if (it == editor->param_tables.end()) return 0;
+    const ExpandedParamTable* node = nullptr;
+    int leaf_idx = -1;
+    if (!find_param_table_and_index(it->second, editor->active_param_path, node, leaf_idx) ||
+        !node || leaf_idx < 0 || static_cast<size_t>(leaf_idx) >= node->values.size()) {
+        return 0;
+    }
+    out_info->row = prow;
+    out_info->param_index = leaf_idx;
+    out_info->editing = editor->editing_param ? 1 : 0;
+    out_info->is_key = (editor->editing_param && editor->editing_param_key) ? 1 : 0;
+    copy_utf8_field(out_info->callee_utf8, sizeof(out_info->callee_utf8), node->callee);
+    if (static_cast<size_t>(leaf_idx) < node->meta.size()) {
+        const auto& pm = node->meta[static_cast<size_t>(leaf_idx)];
+        copy_utf8_field(out_info->meta.name_utf8, sizeof(out_info->meta.name_utf8), pm.name);
+        copy_utf8_field(out_info->meta.type_utf8, sizeof(out_info->meta.type_utf8), pm.type);
+        copy_utf8_field(out_info->meta.flags_utf8, sizeof(out_info->meta.flags_utf8), pm.flags);
+        copy_utf8_field(out_info->meta.remark_utf8, sizeof(out_info->meta.remark_utf8), pm.remark);
+        out_info->meta.optional = pm.optional ? 1 : 0;
+    }
     return 1;
 }
 
