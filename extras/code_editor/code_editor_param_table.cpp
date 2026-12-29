@@ -286,42 +286,10 @@ void paint_l_connector(alg_canvas* canvas, float lx, float ly0, float ly1, float
     }
 }
 
-void paint_arg_flow_segment(alg_canvas* canvas, float x0, float y0, float x1, float y1,
-                            alg_color color, bool dotted) {
-    if (!canvas) return;
-    if (std::fabs(x1 - x0) <= 0.5f) {
-        const float top = std::min(y0, y1);
-        const float bot = std::max(y0, y1);
-        if (bot < top) return;
-        if (!dotted) {
-            const alg_rect r{std::floor(x0), top, 1.0f, bot - top + 1.0f};
-            alg_canvas_fill_rect(canvas, &r, color);
-            return;
-        }
-        for (float y = top; y <= bot; y += 4.0f) {
-            const float h = std::min(2.0f, bot - y + 1.0f);
-            if (h > 0.0f) {
-                const alg_rect r{std::floor(x0), y, 1.0f, h};
-                alg_canvas_fill_rect(canvas, &r, color);
-            }
-        }
-    } else if (std::fabs(y1 - y0) <= 0.5f) {
-        const float left = std::min(x0, x1);
-        const float right = std::max(x0, x1);
-        if (right < left) return;
-        if (!dotted) {
-            const alg_rect r{left, std::floor(y0), right - left + 1.0f, 1.0f};
-            alg_canvas_fill_rect(canvas, &r, color);
-            return;
-        }
-        for (float x = left; x <= right; x += 4.0f) {
-            const float w = std::min(2.0f, right - x + 1.0f);
-            if (w > 0.0f) {
-                const alg_rect r{x, std::floor(y0), w, 1.0f};
-                alg_canvas_fill_rect(canvas, &r, color);
-            }
-        }
-    }
+std::string format_simple_param_prefix(ExpandedParamTable::TableKind kind, const std::string& name) {
+    if (name.empty()) return {};
+    if (kind == ExpandedParamTable::TableKind::JsonObject) return name + ": ";
+    return "※" + name + "： ";
 }
 
 bool resolve_param_table_expr(alg_widget self, const CodeEditor& editor, int row,
@@ -375,7 +343,7 @@ bool resolve_param_table_expr(alg_widget self, const CodeEditor& editor, int row
     out.simple_mode =
         (alg_widget_style_number(self, ALGUI_CODE_PARAM_EXPAND_STYLE, 0.0f, ALG_STYLE_ANY_STATE) < 0.5f);
     out.show_arg_names =
-        (alg_widget_style_number(self, "code-show-argument-names", 0.0f, ALG_STYLE_ANY_STATE) != 0.0f);
+        (alg_widget_style_number(self, "code-show-argument-names", 1.0f, ALG_STYLE_ANY_STATE) != 0.0f);
     auto sanitize_single_line_remark = [](std::string_view raw) -> std::string {
         std::string s;
         s.reserve(raw.size());
@@ -442,18 +410,16 @@ bool resolve_param_table_expr(alg_widget self, const CodeEditor& editor, int row
         live_param_buf = read_live_edit_with_preedit(editor.input.widget);
     }
 
-    bool has_any_expandable = false;
     for (int i = 0; i < total_params; ++i) {
         const std::string& val = out.values[static_cast<size_t>(i)];
         if (depth < kMaxParamExpandDepth && !val.empty() &&
             can_expand_call_expr(self, editor, row, val, true, false)) {
             out.can_expand[static_cast<size_t>(i)] = 1u;
-            has_any_expandable = true;
         }
     }
 
     if (out.simple_mode) {
-        const float toggle_w = has_any_expandable ? 15.0f : 0.0f;
+        const float toggle_w = 0.0f;
         const bool show_prefix = out.show_arg_names || (out.kind == ExpandedParamTable::TableKind::JsonObject);
         float max_pfx_w = 0.0f;
         float max_val_w = 150.0f;
@@ -464,7 +430,7 @@ bool resolve_param_table_expr(alg_widget self, const CodeEditor& editor, int row
                 const std::string& key_for_w = (i == live_param_idx && live_is_key)
                     ? live_param_buf : out.meta[static_cast<size_t>(i)].name;
                 if (!key_for_w.empty()) {
-                    pfx_w = table_text_width(self, key_for_w + ": ") + 4.0f;
+                    pfx_w = table_text_width(self, format_simple_param_prefix(out.kind, key_for_w));
                 }
             }
             out.param_value_offsets[static_cast<size_t>(i)] = toggle_w + pfx_w;
@@ -478,7 +444,7 @@ bool resolve_param_table_expr(alg_widget self, const CodeEditor& editor, int row
         out.col_widths = {toggle_w, max_pfx_w, std::min(max_val_w, 640.0f), 0.0f};
         out.total_w = max_row_w;
         out.header_h = 0.0f;
-        out.row_h = std::max(18.0f, editor.metrics.stmt_row_h + 2.0f);
+        out.row_h = std::max(16.0f, editor.metrics.stmt_row_h + 2.0f);
     } else {
         std::string hdr0;
         std::string_view hdr2;
@@ -513,7 +479,7 @@ bool resolve_param_table_expr(alg_widget self, const CodeEditor& editor, int row
     float cur_rel_y = out.header_h;
     float max_right = left_x + out.total_w;
     const float nested_indent = out.simple_mode ? kIndent : 20.0f;
-    const float nested_top_gap = out.simple_mode ? 0.0f : 4.0f;
+    const float nested_top_gap = out.simple_mode ? 2.0f : 4.0f;
     const float nested_bottom_gap = out.simple_mode ? 0.0f : 6.0f;
 
     for (int i = 0; i < total_params; ++i) {
@@ -787,7 +753,8 @@ void paint_param_table_node(alg_widget self, CodeEditor& editor, alg_canvas* can
     alg_canvas_fill_round_rect(canvas, &stripe, 1.0f, accent_col);
 }
 
-// 经典简单展开（对齐原版易语言）：无 4 列表格卡片，直接按缩进逐行展示各实参并绘制参数流程连接线。
+// 经典简单展开（逐像素对齐原版易语言 5.9 / MFC）：
+// 无 4 列表格卡片，按原版 indent*(depth+1) 缩进、带 ※参数名： 前缀及顶部 7×4 实心向上箭头参数流程线。
 void paint_param_table_simple_node(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
                                    const alg_rect& body, int row, const ExpandedParamTable& tbl,
                                    float parent_bottom_y, const ResolvedEditorTheme& theme) {
@@ -808,36 +775,12 @@ void paint_param_table_simple_node(alg_widget self, CodeEditor& editor, alg_canv
     const bool is_json_obj = (tbl.kind == ExpandedParamTable::TableKind::JsonObject);
     const bool show_prefix = tbl.show_arg_names || is_json_obj;
 
-    // 1) 参数流程连接线（对齐原版 ECode_BuildArgumentFlow：竖直主干 + 每条参数的横向支线）
-    if (theme.show_argument_lines) {
-        const float spine_x = std::floor(tr.x - kIndent * 0.5f);
-        const float last_ry = tr.y + param_row_offset_of(tbl, static_cast<int>(tbl.values.size()) - 1);
-        const float last_mid_y = std::floor(last_ry + tbl.row_h * 0.5f);
-        const float top_start_y = std::floor(parent_bottom_y);
-        if (last_mid_y >= top_start_y) {
-            paint_arg_flow_segment(canvas, spine_x, top_start_y, spine_x, last_mid_y,
-                                   flow_col, theme.dotted_branch_lines);
-        }
-        for (size_t k = 0; k < tbl.values.size(); ++k) {
-            const float ry = tr.y + param_row_offset_of(tbl, static_cast<int>(k));
-            const float mid_y = std::floor(ry + tbl.row_h * 0.5f);
-            const bool k_exp = (k < tbl.can_expand.size() && tbl.can_expand[k] != 0);
-            const float end_x = k_exp ? (tr.x - 1.0f) : (tr.x + tbl.col_widths[0] - 2.0f);
-            paint_arg_flow_segment(canvas, spine_x, mid_y, std::max(spine_x, end_x), mid_y,
-                                   flow_col, theme.dotted_branch_lines);
-        }
-    }
-
-    // 2) 逐行绘制展开的参数表达式与嵌套子调用
+    // 1) 先画活跃参数行底色，避免后续遮挡参数流程线与 7×4 向上箭头
     for (size_t k = 0; k < tbl.values.size(); ++k) {
-        const float ry = tr.y + param_row_offset_of(tbl, static_cast<int>(k));
         ParamPath item_path = tbl.path;
         item_path.push_back(static_cast<int>(k));
-        const bool is_active_p = (editor.active_param_row == row && editor.active_param_path == item_path);
-        const bool has_child = (k < tbl.children.size() && tbl.children[k] != nullptr);
-        const bool expandable = (k < tbl.can_expand.size() && tbl.can_expand[k] != 0);
-
-        if (is_active_p) {
+        if (editor.active_param_row == row && editor.active_param_path == item_path) {
+            const float ry = tr.y + param_row_offset_of(tbl, static_cast<int>(k));
             const alg_rect rband{body.x, ry, editor.viewport.view_w, tbl.row_h};
             alg_canvas_fill_rect(canvas, &rband, active_row_bg);
             if (active_border.a > 0) {
@@ -847,13 +790,44 @@ void paint_param_table_simple_node(alg_widget self, CodeEditor& editor, alg_canv
                 alg_canvas_fill_rect(canvas, &bot_ln, active_border);
             }
         }
+    }
 
-        if (expandable) {
-            const alg_rect tbox = param_child_toggle_rect(editor, body, tbl, static_cast<int>(k));
-            const bool hovered = (editor.hover_param_toggle_row == row &&
-                                  editor.hover_param_toggle_path == item_path);
-            paint_param_toggle_box(canvas, tbox, has_child, hovered, dark);
+    // 2) 参数流程连接线（逐像素对齐原版 ECode_BuildArgumentFlow：
+    //    rail = r.left - indent/2，首参带 7×4 实心向上箭头指向父行底边，每参支线至 r.left - 3）
+    if (theme.show_argument_lines) {
+        const float rail = std::floor(tr.x - kIndent * 0.5f);
+        const float stub_right = std::floor(tr.x - 3.0f);
+        const float first_ry = tr.y + param_row_offset_of(tbl, 0);
+        const float first_mid_y = std::floor(first_ry + tbl.row_h * 0.5f);
+        const float top_target_y = std::floor(parent_bottom_y);
+        const bool dotted = theme.dotted_branch_lines;
+        if (first_mid_y > top_target_y) {
+            flow_segment(canvas, body, rail, first_mid_y, rail, top_target_y,
+                         flow_col, dotted, /*arrow=*/true, editor.source_mode);
         }
+        float prev_mid_y = first_mid_y;
+        for (size_t k = 0; k < tbl.values.size(); ++k) {
+            const float ry = tr.y + param_row_offset_of(tbl, static_cast<int>(k));
+            const float mid_y = std::floor(ry + tbl.row_h * 0.5f);
+            if (k > 0) {
+                flow_segment(canvas, body, rail, prev_mid_y, rail, mid_y,
+                             flow_col, dotted, /*arrow=*/false, editor.source_mode);
+                prev_mid_y = mid_y;
+            }
+            if (stub_right > rail) {
+                flow_segment(canvas, body, stub_right, mid_y, rail, mid_y,
+                             flow_col, dotted, /*arrow=*/false, editor.source_mode);
+            }
+        }
+    }
+
+    // 3) 逐行绘制 ※参数名： 前缀、实参表达式与嵌套子调用
+    for (size_t k = 0; k < tbl.values.size(); ++k) {
+        const float ry = tr.y + param_row_offset_of(tbl, static_cast<int>(k));
+        ParamPath item_path = tbl.path;
+        item_path.push_back(static_cast<int>(k));
+        const bool is_active_p = (editor.active_param_row == row && editor.active_param_path == item_path);
+        const bool has_child = (k < tbl.children.size() && tbl.children[k] != nullptr);
 
         const auto& meta = tbl.meta[k];
         if (show_prefix && !meta.name.empty()) {
@@ -863,7 +837,7 @@ void paint_param_table_simple_node(alg_widget self, CodeEditor& editor, alg_canv
             if (editing_key) {
                 paint_live_input_overlay(self, editor, canvas, theme, row, Declaration::None, 0, 2.0f, sel_col);
             } else {
-                const std::string pfx = meta.name + ": ";
+                const std::string pfx = format_simple_param_prefix(tbl.kind, meta.name);
                 alg_canvas_push_clip_rect(canvas, &kr);
                 algui_draw_edit_line(canvas, self, pfx, kr, name_ink);
                 alg_canvas_pop_clip(canvas);
@@ -881,9 +855,9 @@ void paint_param_table_simple_node(alg_widget self, CodeEditor& editor, alg_canv
             if (!tbl.values[k].empty()) {
                 paint_syntax_line(self, editor, canvas, theme, row, Declaration::None, 0,
                                   tbl.values[k], vclip, {}, 0.0f, 0, 0, sel_col);
-            } else if (meta.optional || is_active_p) {
+            } else if (!show_prefix && meta.optional) {
                 alg_canvas_push_clip_rect(canvas, &vclip);
-                algui_draw_edit_line(canvas, self, meta.optional ? "〈省略〉" : "", vclip, empty_ink);
+                algui_draw_edit_line(canvas, self, "〈省略〉", vclip, empty_ink);
                 alg_canvas_pop_clip(canvas);
             }
         }
@@ -1700,8 +1674,18 @@ alg_rect param_child_toggle_rect(const CodeEditor& editor, const alg_rect& body,
     const alg_rect tr = param_table_rect_of(editor, body, tbl);
     const float ry = tr.y + param_row_offset_of(tbl, param_index);
     constexpr float kBox = 11.0f;
+    if (tbl.simple_mode) {
+        const float fx = param_gutter_strip_x(editor, body);
+        const float fw = param_gutter_strip_w(editor);
+        return {
+            std::floor(fx + (fw - kBox) * 0.5f),
+            std::floor(ry + (tbl.row_h - kBox) * 0.5f),
+            kBox,
+            kBox
+        };
+    }
     return {
-        std::floor(tr.x + (tbl.simple_mode ? 1.0f : 7.0f)),
+        std::floor(tr.x + 7.0f),
         std::floor(ry + (tbl.row_h - kBox) * 0.5f),
         kBox,
         kBox
@@ -1716,11 +1700,11 @@ alg_rect param_key_cell_rect(const CodeEditor& editor, const alg_rect& body,
         const float off = (param_index >= 0 && static_cast<size_t>(param_index) < tbl.param_value_offsets.size())
             ? tbl.param_value_offsets[static_cast<size_t>(param_index)]
             : tbl.col_widths[0];
-        const float kx = tr.x + tbl.col_widths[0];
+        const float kx = tr.x + tbl.col_widths[0] + 2.0f;
         return {
             kx,
             y,
-            std::max(16.0f, off - tbl.col_widths[0]),
+            std::max(16.0f, off - tbl.col_widths[0] + 2.0f),
             std::max(12.0f, tbl.row_h)
         };
     }
@@ -1760,7 +1744,39 @@ alg_rect param_value_cell_rect(const CodeEditor& editor, const alg_rect& body,
 ParamHitResult hit_test_param_table(const CodeEditor& editor, const alg_rect& body,
                                     const ExpandedParamTable& tbl, float px, float py) {
     const alg_rect tr = param_table_rect_of(editor, body, tbl);
-    if (px < tr.x || px >= tr.x + tr.w || py < tr.y || py >= tr.y + tr.h) {
+    if (py < tr.y || py >= tr.y + tr.h) return {};
+    if (tbl.simple_mode) {
+        for (size_t k = 0; k < tbl.values.size(); ++k) {
+            if (k < tbl.children.size() && tbl.children[k]) {
+                const ParamHitResult sub = hit_test_param_table(editor, body, *tbl.children[k], px, py);
+                if (sub.kind != ParamHitResult::Kind::None) return sub;
+            }
+            const float ry = tr.y + param_row_offset_of(tbl, static_cast<int>(k));
+            if (py >= ry && py < ry + tbl.row_h) {
+                ParamPath item_path = tbl.path;
+                item_path.push_back(static_cast<int>(k));
+                if (k < tbl.can_expand.size() && tbl.can_expand[k] != 0) {
+                    const alg_rect tbox = param_child_toggle_rect(editor, body, tbl, static_cast<int>(k));
+                    if (px >= tbox.x - 4.0f && px <= tbox.x + tbox.w + 5.0f) {
+                        return {ParamHitResult::Kind::Toggle, std::move(item_path), 0.0f};
+                    }
+                }
+                if (px < tr.x) return {};
+                const float pad = 2.0f;
+                if (tbl.kind == ExpandedParamTable::TableKind::JsonObject) {
+                    const alg_rect kr = param_key_cell_rect(editor, body, tbl, static_cast<int>(k));
+                    if (px >= kr.x && px <= kr.x + kr.w) {
+                        return {ParamHitResult::Kind::KeyCell, std::move(item_path), px - kr.x - pad};
+                    }
+                }
+                const alg_rect vr = param_value_cell_rect(editor, body, tbl, static_cast<int>(k));
+                const float lx = (px >= vr.x && px <= vr.x + vr.w) ? (px - vr.x - pad) : 1e6f;
+                return {ParamHitResult::Kind::ValueCell, std::move(item_path), lx};
+            }
+        }
+        return {};
+    }
+    if (px < tr.x || px >= tr.x + tr.w) {
         return {};
     }
     for (size_t k = 0; k < tbl.values.size(); ++k) {
@@ -2217,7 +2233,27 @@ bool expand_all_param_paths_recursive(alg_widget self, CodeEditor& editor, int r
     return editor.param_tables.find(row) != editor.param_tables.end();
 }
 
-void paint_param_toggle_box(alg_canvas* canvas, const alg_rect& tr, bool expanded, bool hovered, bool dark) {
+void paint_param_toggle_box(alg_canvas* canvas, const alg_rect& tr, bool expanded, bool hovered,
+                            bool dark, bool classic_simple) {
+    if (classic_simple) {
+        // 对齐原版易语言 kGlyphPlus9 / kGlyphMinus9：9×9 纯净 + / - 符号（亮色藏青 #000080，无外框）
+        if (hovered) {
+            const alg_color hbg = dark ? alg_color{60, 66, 80, 185} : alg_color{220, 230, 246, 200};
+            alg_canvas_fill_round_rect(canvas, &tr, 2.5f, hbg);
+        }
+        const alg_color ink = hovered
+            ? (dark ? alg_color{204, 228, 255, 255} : alg_color{0, 0, 196, 255})
+            : (dark ? alg_color{138, 180, 242, 255} : alg_color{0, 0, 128, 255});
+        const float cx = std::floor(tr.x + tr.w * 0.5f);
+        const float cy = std::floor(tr.y + tr.h * 0.5f);
+        const alg_rect hbar{cx - 4.0f, cy, 9.0f, 1.0f};
+        alg_canvas_fill_rect(canvas, &hbar, ink);
+        if (!expanded) {
+            const alg_rect vbar{cx, cy - 4.0f, 1.0f, 9.0f};
+            alg_canvas_fill_rect(canvas, &vbar, ink);
+        }
+        return;
+    }
     const alg_color box_bg = hovered
         ? (dark ? alg_color{58, 58, 66, 255} : alg_color{224, 232, 248, 255})
         : (expanded ? (dark ? alg_color{46, 44, 66, 255} : alg_color{234, 230, 252, 255})
@@ -2237,6 +2273,31 @@ void paint_param_toggle_box(alg_canvas* canvas, const alg_rect& tr, bool expande
     if (!expanded) {
         const alg_rect vbar{std::floor(tr.x + tr.w * 0.5f), tr.y + 3.0f, 1.0f, tr.h - 6.0f};
         alg_canvas_fill_rect(canvas, &vbar, sign_ink);
+    }
+}
+
+void paint_param_simple_gutter_toggles(CodeEditor& editor, alg_canvas* canvas,
+                                       const alg_rect& body, int row,
+                                       const ExpandedParamTable& tbl,
+                                       const ResolvedEditorTheme& theme) {
+    if (!tbl.simple_mode) return;
+    for (size_t k = 0; k < tbl.values.size(); ++k) {
+        const bool has_child = (k < tbl.children.size() && tbl.children[k] != nullptr);
+        const bool expandable = (k < tbl.can_expand.size() && tbl.can_expand[k] != 0);
+        if (expandable) {
+            ParamPath item_path = tbl.path;
+            item_path.push_back(static_cast<int>(k));
+            const alg_rect tbox = param_child_toggle_rect(editor, body, tbl, static_cast<int>(k));
+            if (tbox.y + tbox.h > body.y && tbox.y < body.y + editor.viewport.view_h) {
+                const bool hovered = (editor.hover_param_toggle_row == row &&
+                                      editor.hover_param_toggle_path == item_path);
+                alg_canvas_fill_rect(canvas, &tbox, theme.bg);
+                paint_param_toggle_box(canvas, tbox, has_child, hovered, theme.dark, true);
+            }
+        }
+        if (has_child) {
+            paint_param_simple_gutter_toggles(editor, canvas, body, row, *tbl.children[k], theme);
+        }
     }
 }
 

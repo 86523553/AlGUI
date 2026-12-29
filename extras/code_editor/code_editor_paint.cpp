@@ -471,6 +471,8 @@ void paint_declaration_frame(alg_widget self, CodeEditor& editor, alg_canvas* ca
     }
 }
 
+} // namespace
+
 void flow_segment(alg_canvas* canvas, const alg_rect& clip, float x0, float y0, float x1,
                   float y1, alg_color color, bool dashed, bool arrow, bool pixel_mask) {
     const bool vertical = x0 == x1;
@@ -517,6 +519,8 @@ void flow_segment(alg_canvas* canvas, const alg_rect& clip, float x0, float y0, 
         {vertical ? x1 + 3 : x1 - 4 * dir, vertical ? y1 - 4 * dir : y1 + 3}};
     alg_canvas_fill_polygon(canvas, head, 3, color);
 }
+
+namespace {
 
 void paint_flows(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
                  const alg_rect& body, const ResolvedEditorTheme& theme) {
@@ -791,8 +795,22 @@ void paint_gutter_marks(CodeEditor& editor, alg_canvas* canvas,
             alg_canvas_fill_rect(canvas, &bang_dot, {36, 24, 0, 255});
         }
         if (theme.show_gutter_marks && flags == 0 && (row == editor.active_row || row == editor.row)) {
-            const int icon_kind = editor.editing_param ? 0 : gutter_semantic_icon_kind(editor, row);
-            paint_original_row_icon(canvas, body.x + 2.0f, std::floor(cy - 6.5f), icon_kind, theme.dark);
+            float mark_cy = cy;
+            const bool param_on_row =
+                (row == editor.active_param_row && !editor.active_param_path.empty());
+            if (param_on_row) {
+                if (const auto pt = editor.param_tables.find(row); pt != editor.param_tables.end()) {
+                    const ExpandedParamTable* node = nullptr;
+                    int leaf_idx = -1;
+                    if (find_param_table_and_index(pt->second, editor.active_param_path, node, leaf_idx)) {
+                        const alg_rect tr = param_table_rect_of(editor, body, *node);
+                        const float ry = tr.y + param_row_offset_of(*node, leaf_idx);
+                        mark_cy = ry + node->row_h * 0.5f;
+                    }
+                }
+            }
+            const int icon_kind = (editor.editing_param || param_on_row) ? 0 : gutter_semantic_icon_kind(editor, row);
+            paint_original_row_icon(canvas, body.x + 2.0f, std::floor(mark_cy - 6.5f), icon_kind, theme.dark);
         }
     }
 }
@@ -846,7 +864,7 @@ void paint_fold_gutter(CodeEditor& editor, alg_canvas* canvas,
             const float top_ext = stmt ? editor.statement_lead : 0.0f;
             float extra_h = 0.0f;
             if (const auto pt = editor.param_tables.find(row); pt != editor.param_tables.end()) {
-                extra_h = pt->second.total_h + (pt->second.simple_mode ? 0.0f : 10.0f);
+                extra_h = pt->second.total_h + (pt->second.simple_mode ? 2.0f : 10.0f);
             }
             const alg_rect tick{guide_x, bounds.y - top_ext, 1.0f, bounds.h + top_ext + extra_h};
             alg_canvas_fill_rect(canvas, &tick, guide);
@@ -855,7 +873,11 @@ void paint_fold_gutter(CodeEditor& editor, alg_canvas* canvas,
         if (param_toggle_rect_of(editor, body, row, tr)) {
             const bool expanded = is_param_root_expanded(editor, row);
             const bool hovered = (row == editor.hover_param_toggle_row && editor.hover_param_toggle_path.empty());
-            paint_param_toggle_box(canvas, tr, expanded, hovered, theme.dark);
+            if (theme.param_expand_simple) alg_canvas_fill_rect(canvas, &tr, theme.bg);
+            paint_param_toggle_box(canvas, tr, expanded, hovered, theme.dark, theme.param_expand_simple);
+        }
+        if (const auto pt = editor.param_tables.find(row); pt != editor.param_tables.end() && pt->second.simple_mode) {
+            paint_param_simple_gutter_toggles(editor, canvas, body, row, pt->second, theme);
         }
     }
 }
@@ -946,7 +968,10 @@ void paint_code_editor(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
         const uint32_t rflags = static_cast<size_t>(row) < editor.row_flags.size()
             ? editor.row_flags[static_cast<size_t>(row)] : 0u;
         const bool is_sel = is_row_selected(editor, row);
-        const bool is_act = theme.show_gutter_marks && !editor.editing_param &&
+        const bool param_on_row =
+            (row == editor.active_param_row && !editor.active_param_path.empty() &&
+             editor.param_tables.count(row) != 0);
+        const bool is_act = theme.show_gutter_marks && !editor.editing_param && !param_on_row &&
                             (row == editor.active_row || row == editor.row);
         const bool stmt_band = (data.kind == Declaration::None);
         const bool diag_focus_row = (row == editor.diag_focus_row) &&
@@ -1073,9 +1098,6 @@ void paint_code_editor(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
         else if (!is_group_row(editor, row) && theme.show_grid)
             alg_canvas_fill_rect(canvas, &rule, {218, 226, 237, 255});
         paint_folded_badge(self, editor, canvas, body, row, bounds, theme.dark);
-        if (editor.source_mode && data.kind == Declaration::None && theme.show_argument_names) {
-            paint_inline_argument_names(self, editor, canvas, body, row, bounds, theme);
-        }
         if (editor.source_mode && editor.param_tables.count(row)) {
             paint_param_table(self, editor, canvas, body, row, bounds, theme);
         }

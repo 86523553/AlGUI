@@ -700,6 +700,10 @@ int32_t CodeEvent::cursor_query() const {
                     if (editor->fold_gutter > 0.0f && is_foldable_row(*editor, r)) return ALG_CURSOR_HAND;
                     alg_rect tr{};
                     if (param_toggle_rect_of(*editor, body, r, tr)) return ALG_CURSOR_HAND;
+                } else if (const auto pt = editor->param_tables.find(r); pt != editor->param_tables.end()) {
+                    const ParamHitResult hit = hit_test_param_table(
+                        *editor, body, pt->second, body.x + info->x, body.y + info->y);
+                    if (hit.kind == ParamHitResult::Kind::Toggle) return ALG_CURSOR_HAND;
                 }
             }
             return ALG_CURSOR_ARROW;
@@ -2438,7 +2442,11 @@ int32_t ALG_CALL algui_code_editor_caret_rect(alg_widget widget, alg_rect* out_r
             const size_t idx = std::min(static_cast<size_t>(caret), pos.size() - 1);
             cx = pos[idx];
         }
-        const float px = editor->editing_param ? 5.0f : cell_padding(*editor, editor->row);
+        float px = cell_padding(*editor, editor->row);
+        if (editor->editing_param) {
+            const auto pt = editor->param_tables.find(editor->active_param_row);
+            px = (pt != editor->param_tables.end() && pt->second.simple_mode) ? 2.0f : 5.0f;
+        }
         const float x = std::clamp(ib.x + px + cx, ib.x, ib.x + std::max(0.0f, ib.w));
         *out_rect = {x, ib.y, 1.0f, ib.h};
         return 1;

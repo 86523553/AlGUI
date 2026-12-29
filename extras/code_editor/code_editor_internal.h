@@ -75,7 +75,7 @@ struct ExpandedParamTable {
     bool variadic = false;
     bool is_infix = false;
     bool simple_mode = true;
-    bool show_arg_names = false;
+    bool show_arg_names = true;
     std::vector<ParamMetaEntry> meta;
     std::vector<std::string> values;
     std::vector<uint8_t> can_expand;
@@ -229,7 +229,7 @@ struct CodeEditor : SourceDocument {
     std::unordered_map<int, std::set<ParamPath>> expanded_param_paths;
     std::unordered_map<int, ExpandedParamTable> param_tables;
     bool last_param_expand_simple = true;
-    bool last_show_argument_names = false;
+    bool last_show_argument_names = true;
     // 语句行调用展开能力缓存：0 = 不可展开，1 = 可展开，2 = 未知（仅在需要显示 [+]/[-] 时按需询问 param_provider）
     mutable std::vector<uint8_t> row_can_expand;
     alg_widget self_widget = 0;
@@ -386,7 +386,7 @@ struct ResolvedEditorTheme {
     bool show_block_lines = true;
     bool dotted_branch_lines = true;
     bool show_argument_lines = true;
-    bool show_argument_names = false;
+    bool show_argument_names = true;
     bool param_expand_simple = true;
 };
 
@@ -605,7 +605,12 @@ bool begin_param_edit_path(alg_widget self, CodeEditor& editor, int row, const P
                            float local_x, bool edit_key = false);
 bool begin_param_edit(alg_widget self, CodeEditor& editor, int row, int param_index, float local_x);
 bool expand_all_param_paths_recursive(alg_widget self, CodeEditor& editor, int row);
-void paint_param_toggle_box(alg_canvas* canvas, const alg_rect& tr, bool expanded, bool hovered, bool dark);
+void paint_param_toggle_box(alg_canvas* canvas, const alg_rect& tr, bool expanded, bool hovered,
+                            bool dark, bool classic_simple = false);
+void paint_param_simple_gutter_toggles(CodeEditor& editor, alg_canvas* canvas,
+                                       const alg_rect& body, int row,
+                                       const ExpandedParamTable& tbl,
+                                       const ResolvedEditorTheme& theme);
 void paint_param_table(alg_widget self, CodeEditor& editor, alg_canvas* canvas,
                        const alg_rect& body, int row, const alg_rect& parent_bounds,
                        const ResolvedEditorTheme& theme);
@@ -614,6 +619,8 @@ void paint_inline_argument_names(alg_widget self, CodeEditor& editor, alg_canvas
                                  const ResolvedEditorTheme& theme);
 
 // --- code_editor_paint.cpp ---
+void flow_segment(alg_canvas* canvas, const alg_rect& clip, float x0, float y0, float x1,
+                  float y1, alg_color color, bool dashed, bool arrow, bool pixel_mask);
 void paint_syntax_line(alg_widget self, const CodeEditor& editor, alg_canvas* canvas,
                        const ResolvedEditorTheme& theme,
                        int row, Declaration kind, int col, std::string_view text_sv,

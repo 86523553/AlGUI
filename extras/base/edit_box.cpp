@@ -425,8 +425,10 @@ std::vector<float> edit_cluster_widths(alg_widget widget, const EditBoxState& st
                 --take;
             }
         }
-        const auto line = edit_shape_line(widget, changed.substr(start, take));
+        const bool trim_cr = (take > 0 && changed[start + take - 1] == '\r');
+        const auto line = edit_shape_line(widget, changed.substr(start, trim_cr ? (take - 1) : take));
         for (float x : line) widths.push_back(pad + x);
+        if (trim_cr) widths.push_back(widths.back());
         shaped_bytes += take;
         ++lines_done;
         if (take < line_len || nl == std::string_view::npos) break;
@@ -699,21 +701,25 @@ void edit_rebuild_lines(alg_widget widget, EditBoxState* state, std::string_view
         int32_t hard_end = hard_start;
         while (hard_end < total_bytes && text[static_cast<size_t>(hard_end)] != '\n') ++hard_end;
         const bool has_newline = hard_end < total_bytes;
+        const int32_t vis_end =
+            (hard_end > hard_start && text[static_cast<size_t>(hard_end - 1)] == '\r')
+                ? (hard_end - 1)
+                : hard_end;
         int32_t row_start = hard_start;
         for (;;) {
             const int32_t row_end =
-                wrap ? edit_wrap_row(text, state->text_clusters, widths, row_start, avail_w, hard_end) : hard_end;
+                wrap ? edit_wrap_row(text, state->text_clusters, widths, row_start, avail_w, vis_end) : vis_end;
             EditLine line;
             line.start = row_start;
             line.end = row_end;
-            line.wrapped = wrap && row_end < hard_end;
+            line.wrapped = wrap && row_end < vis_end;
             if (static_cast<int32_t>(state->lines.size()) < kEditLineCap) {
                 state->lines.push_back(line);
             } else {
                 overflow = true;                 // 行数超上限：只保留前 kEditLineCap 行
                 break;
             }
-            if (row_end >= hard_end) break;
+            if (row_end >= vis_end) break;
             row_start = row_end;
         }
         if (overflow || !has_newline) break;
@@ -1686,7 +1692,8 @@ void edit_draw_row_runs(alg_widget widget, alg_canvas* canvas, std::string_view 
                         float height, alg_color normal, alg_color selected) {
     const size_t from = clusters.byte(first);
     const size_t to = clusters.byte(last);
-    const std::string_view row = display.substr(from, to - from);
+    std::string_view row = display.substr(from, to - from);
+    while (!row.empty() && row.back() == '\r') row.remove_suffix(1);
     const float base = widths[static_cast<size_t>(first)];
     const alg_rect rect{x, y, widths[static_cast<size_t>(last)] - base, height};
     algui_draw_edit_line(canvas, widget, row, rect, normal);

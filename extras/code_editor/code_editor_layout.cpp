@@ -668,7 +668,7 @@ void rebuild(alg_widget self, CodeEditor& editor) {
         editor.layout_dirty = true;
     }
     const bool cur_simple_param = (style_num(self, ALGUI_CODE_PARAM_EXPAND_STYLE, 0.0f) < 0.5f);
-    const bool cur_show_arg_names = style_on(self, "code-show-argument-names", false);
+    const bool cur_show_arg_names = style_on(self, "code-show-argument-names", true);
     if (!editor.param_tables.empty() &&
         (cur_simple_param != editor.last_param_expand_simple ||
          cur_show_arg_names != editor.last_show_argument_names)) {
@@ -900,12 +900,12 @@ void rebuild(alg_widget self, CodeEditor& editor) {
                         (alg_widget_style_number(self, ALGUI_CODE_PARAM_EXPAND_STYLE, 0.0f, ALG_STYLE_ANY_STATE) < 0.5f);
                     editor.last_param_expand_simple = simple_expand;
                     editor.last_show_argument_names =
-                        (alg_widget_style_number(self, "code-show-argument-names", 0.0f, ALG_STYLE_ANY_STATE) != 0.0f);
-                    const float param_top_gap = simple_expand ? 0.0f : 4.0f;
+                        (alg_widget_style_number(self, "code-show-argument-names", 1.0f, ALG_STYLE_ANY_STATE) != 0.0f);
+                    const float param_top_gap = simple_expand ? 2.0f : 4.0f;
                     const float param_bottom_gap = simple_expand ? 0.0f : 6.0f;
                     const float top_y = editor.content_bottom + param_top_gap;
                     const float left_x = simple_expand
-                        ? (static_cast<float>(editor.indents[i] + 1) * kIndent)
+                        ? (static_cast<float>(editor.indents[i] + 2) * kIndent)
                         : (static_cast<float>(editor.indents[i]) * kIndent + 18.0f);
                     ExpandedParamTable tbl;
                     if (expandable && resolve_param_table(self, editor, row_i, tbl, left_x, top_y)) {
