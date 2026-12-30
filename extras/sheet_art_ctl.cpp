@@ -335,7 +335,7 @@ struct SealStampState {
     uint32_t    magic       = 0;
     int32_t     shape       = ALGUI_SEAL_CIRCLE;
     alg_color   color{210, 32, 42, 238};
-    std::string top_text    = "易语言现代图形引擎测试专用章";
+    std::string top_text    = "易镜现代图形引擎测试专用章";
     std::string center_text = "演示专用章";
     std::string bottom_text = "NO.20261211";
     bool        show_star   = true;
