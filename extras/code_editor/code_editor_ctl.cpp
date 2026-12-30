@@ -1695,10 +1695,15 @@ int32_t dispatch_code_context_menu(alg_widget self, CodeEditor& editor, const al
     ctx.zone = ALGUI_CODE_CTX_ZONE_CODE;
     ctx.decl_kind = ALGUI_CODE_DECL_NONE;
     ctx.in_param_table = 0;
+    ctx.byte_offset = -1;
 
     if (keyboard) {
         ctx.row = active_or_edit_row(editor);
         ctx.column = editor.row >= 0 ? editor.column : std::max(0, editor.active_col);
+        if (editor.row >= 0 && editor.row == ctx.row && editor.column == ctx.column &&
+            !editor.editing_param && editor.input.widget) {
+            ctx.byte_offset = algui_code_editor_active_caret_byte(self);
+        }
         alg_rect cr{};
         if (algui_code_editor_caret_rect(self, &cr)) {
             ctx.window_x = cr.x + 4.0f;
@@ -1743,6 +1748,15 @@ int32_t dispatch_code_context_menu(alg_widget self, CodeEditor& editor, const al
                         ctx.column = c;
                         break;
                     }
+                }
+            }
+
+            if (ctx.zone == ALGUI_CODE_CTX_ZONE_CODE && !ctx.in_param_table) {
+                algui_code_hover_info hi{};
+                hi.struct_size = sizeof(hi);
+                if (code_editor_hit_test_local(self, editor, body, local_x, local_y, hi) &&
+                    hi.on_heading == 0 && hi.row == hit_row && hi.column == ctx.column) {
+                    ctx.byte_offset = hi.byte_offset;
                 }
             }
 

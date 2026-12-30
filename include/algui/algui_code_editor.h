@@ -364,6 +364,7 @@ typedef struct algui_code_context_info {
     int32_t  in_param_table; /* 1 = 命中 [+] 展开的参数子表 */
     float    window_x;       /* 弹出菜单的窗口坐标 X */
     float    window_y;       /* 弹出菜单的窗口坐标 Y */
+    int32_t  byte_offset;    /* 命中的 UTF-8 字节偏移（未知或非文本单元为 -1） */
 } algui_code_context_info;
 
 typedef int32_t (ALG_CALL *algui_code_editor_context_menu_fn)(
